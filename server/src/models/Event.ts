@@ -1,0 +1,53 @@
+import { model, Schema, Types } from 'mongoose';
+
+export type EventStatus = 'pending' | 'processing' | 'delivered' | 'failed';
+
+export interface Event {
+  userId: Types.ObjectId;
+  endpointId: Types.ObjectId;
+  eventType: string;
+  payload: Record<string, unknown>;
+  status: EventStatus;
+  idempotencyKey?: string;
+  attemptCount: number;
+  nextAttemptAt: Date | null;
+}
+
+const eventSchema = new Schema<Event>(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    endpointId: { type: Schema.Types.ObjectId, ref: 'Endpoint', required: true },
+    eventType: { type: String, required: true, trim: true, minlength: 1, maxlength: 200 },
+    payload: {
+      type: Schema.Types.Mixed,
+      required: true,
+      validate: {
+        validator: (value: unknown) =>
+          typeof value === 'object' && value !== null && !Array.isArray(value),
+        message: 'Event payload must be a JSON object.'
+      }
+    },
+    status: {
+      type: String,
+      enum: ['pending', 'processing', 'delivered', 'failed'],
+      default: 'pending',
+      required: true
+    },
+    idempotencyKey: { type: String, trim: true, minlength: 1, maxlength: 255 },
+    attemptCount: { type: Number, min: 0, default: 0, required: true },
+    nextAttemptAt: { type: Date, default: null }
+  },
+  { timestamps: true }
+);
+
+eventSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string' } }
+  }
+);
+eventSchema.index({ endpointId: 1, createdAt: -1 });
+eventSchema.index({ status: 1, nextAttemptAt: 1 });
+
+export const EventModel = model<Event>('Event', eventSchema);
