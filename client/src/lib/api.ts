@@ -21,7 +21,7 @@ export interface Endpoint {
   updatedAt: string;
 }
 
-export type EventStatus = 'pending' | 'processing' | 'delivered' | 'failed';
+export type EventStatus = 'pending' | 'processing' | 'retrying' | 'delivered' | 'failed';
 
 export interface HookEvent {
   id: string;

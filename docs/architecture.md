@@ -2,90 +2,139 @@
 
 ## Overview
 
-HookRelay is a modular monolith backed by MongoDB. The HTTP API and a future background worker will be separate processes built from the same server package and share models, configuration, and service code. The current phase implements authentication, endpoint management, and persisted event ingestion; webhook delivery and retry behavior remain unimplemented.
+HookRelay is a modular monolith backed by MongoDB. The Express API persists authenticated user events and returns without waiting for external HTTP. One or more separately executable Node workers poll the same database and coordinate using atomic document updates and expiring leases. MongoDB is the only queue/coordination dependency; there is no Redis, BullMQ, or broker.
 
 ```text
 React client (Vite) -- /api proxy --> Express API -- Mongoose --> MongoDB
-                                           |
-                                           +-- future: separately executable worker
+                                                               ^
+                                                               |
+                                             standalone delivery worker(s)
+                                                               |
+                                                               v
+                                                     registered HTTP endpoint
 ```
 
 ## Component Responsibilities
 
-- `client/`: React, TypeScript, React Router, Vite, API client, in-memory auth context, and responsive workspace pages.
+- `client/`: React, TypeScript, React Router, API client, in-memory auth context, and responsive workspace pages.
 - `server/src/config/`: validated environment configuration and MongoDB connection lifecycle.
-- `server/src/models/`: Mongoose schemas, document validation, references, and indexes.
-- `server/src/routes/`: API route composition and authentication boundaries.
-- `server/src/controllers/`: HTTP request/response translation; business logic belongs in services.
-- `server/src/services/`: authentication, endpoint, and event business logic and persistence.
-- `server/src/middleware/`: bearer-token verification, request logging, request validation, 404 handling, and centralized errors.
-- `server/src/validators/`: Zod request schemas and reusable validation middleware.
-- `server/src/utils/`: security and framework-independent utilities, including AES-256-GCM endpoint-secret encryption.
-- `server/src/workers/`: reserved for a later executable worker.
-- `server/tests/`: focused API, validation, model, and utility tests. Model operations are mocked in workflow tests; MongoDB-specific indexes still require MongoDB integration verification when deployed.
+- `server/src/models/`: persistence schemas and indexes for users, endpoints, events, and delivery attempts.
+- `server/src/routes/`: API composition and auth boundaries.
+- `server/src/controllers/`: HTTP request/response translation.
+- `server/src/services/`: authentication, endpoint/event persistence, event claiming, delivery, retry and worker-loop behavior.
+- `server/src/middleware/`: bearer-token verification, request logging, validation, 404 handling, and centralized errors.
+- `server/src/validators/`: Zod request schemas.
+- `server/src/utils/`: AES-256-GCM secret encryption and HMAC delivery signing/verification.
+- `server/src/worker.ts`: standalone worker entrypoint; it does not initialize Express.
+- `server/tests/`: API tests, worker/service tests, controlled loopback HTTP tests, and destination-policy tests.
 
-## Collections and Relationships
+## Collections and Indexes
 
 | Collection | Fields and constraints | Relationships and indexes |
 | --- | --- | --- |
-| `users` | `name`, normalized `email`, `passwordHash`, timestamps. Email is required and unique; hash is excluded from default selection. | Parent of endpoints and events. |
-| `endpoints` | `userId`, `name`, `url`, encrypted secret envelope (`iv`, `authTag`, `ciphertext`), `enabled`, optional `deletedAt`, timestamps. | `userId` references `users`; index by `userId`. Secret is excluded from default selection and JSON output. |
-| `events` | `userId`, `endpointId`, `eventType`, JSON `payload`, `status`, optional `idempotencyKey`, `attemptCount`, `nextAttemptAt`, timestamps. | References `users` and `endpoints`. Unique partial compound index on `(userId, idempotencyKey)`; query indexes by endpoint/time and status/next-attempt time. |
-| `deliveryattempts` | `eventId`, `endpointId`, `attemptNumber`, `status`, optional response status/body and error, `duration`, `attemptedAt`. | Unique `(eventId, attemptNumber)` and endpoint/time index. |
+| `users` | `name`, normalized `email`, bcrypt `passwordHash`, timestamps. Email is unique; password hash is excluded from default selection. | Parent of endpoints and events. |
+| `endpoints` | `userId`, `name`, `url`, encrypted AES-GCM secret envelope, `enabled`, optional `deletedAt`, timestamps. | User reference and user index. Secret is excluded from selection and JSON. |
+| `events` | `userId`, `endpointId`, `eventType`, JSON payload, status, idempotency key, attempt count, next attempt time, worker lock/lease, last error, timestamps. | Unique partial `(userId,idempotencyKey)` index; endpoint/time, status/next-attempt, and status/lease indexes. |
+| `deliveryattempts` | Event/endpoint references, unique attempt number per event, `started`/`succeeded`/`failed` status, response status/body, safe error, retry decision/time, duration, and attempted time. | Unique `(eventId,attemptNumber)` and endpoint/time index. |
 
-MongoDB references do not provide relational foreign-key enforcement. Services verify ownership and reference existence on resource operations. Endpoint deletion sets `enabled=false` and `deletedAt`, keeping the document available for historical events and delivery records. Active endpoint listing and mutation exclude deleted endpoints.
+Endpoint deletion is a soft deactivation: `enabled=false` and `deletedAt` are set so existing events retain their endpoint metadata. MongoDB references are not foreign keys; services check endpoint existence and state before delivery.
 
-The idempotency key is unique per user, not globally. A partial index permits events without a key while preventing duplicate keys for a user. An event starts as `pending`, with `attemptCount=0` and `nextAttemptAt` set to creation time. No request path invokes webhook delivery.
+## Authentication and API Flow
 
-## Authentication Flow
+1. Registration validates fields, normalizes email, bcrypt-hashes the password, and persists the unique user.
+2. Login compares the hash and issues an HS256 access JWT with a configured secret and expiration.
+3. Protected routes verify the bearer token and derive user identity from its `sub`; resource APIs do not trust user IDs in request bodies.
+4. Event ingestion verifies endpoint ownership and enabled state, then persists a `pending` event with `attemptCount=0` and `nextAttemptAt=now`. It responds after MongoDB persistence and never performs external HTTP.
+5. Event list/detail queries always include the authenticated user scope.
 
-1. Registration validates name, email, and password with Zod; the email is trimmed/lowercased and the password is bcrypt-hashed before the unique user document is created.
-2. The unique email index handles registration races. Duplicate-key failures return a stable 409 response; safe user DTOs omit the password hash.
-3. Login loads the hash explicitly, compares with bcrypt, and issues an HS256 JWT with a `sub`, configured expiration, and environment-provided secret. Invalid credentials produce the same response regardless of whether the email exists.
-4. Protected routes verify the bearer-token signature, algorithm, and expiration, validate the subject as an ObjectId, and attach its user ID to the request. Controllers do not accept client-supplied user IDs.
-5. The frontend keeps the access token in memory and adds it to API requests. This avoids local/session storage exposure but means reloads require login; browser XSS prevention remains important.
+The browser stores the access token in memory, so a page reload requires a new login. No refresh-token flow is implemented.
 
-`JWT_SECRET` must be at least 32 characters. `JWT_ACCESS_TOKEN_TTL_SECONDS` is a positive integer and defaults to 900 seconds.
+## Event State Machine
 
-## Endpoint Creation Flow
+```text
+pending  ──atomic claim──> processing ──2xx response────────> delivered
+                                │
+                                ├──retryable failure────────> retrying
+                                │                                  │
+                                └──permanent/exhausted────────> failed
+                                                                   ^
+                      retrying ──due atomic claim──> processing ───┘
+```
 
-1. The endpoint route requires authentication and Zod validation. URLs must parse, use HTTP(S), and contain no embedded username/password.
-2. The service generates 32 cryptographically random bytes and encodes them as a URL-safe secret.
-3. The existing AES-256-GCM utility encrypts the secret with a random IV using `ENDPOINT_ENCRYPTION_KEY`; only the envelope is persisted.
-4. Creation returns the plaintext secret in the one-time create response. List, get, update, and delete responses use explicit safe fields and cannot include the stored secret.
-5. Every lookup and mutation includes the authenticated user ID. Delete is a soft deactivation so event history is retained.
+Valid application transitions are:
 
-URL checks here address syntax/protocol only. Before delivery is added, policy must also address SSRF, private/loopback destinations, DNS rebinding, redirects, and response limits.
+- `pending → processing`
+- `retrying → processing`
+- `processing → delivered`
+- `processing → retrying`
+- `processing → failed`
 
-## Event Ingestion and Retrieval Flow
+`claimNextEvent` only selects due `pending`/`retrying` documents. It uses `findOneAndUpdate` with the eligible status and due-time conditions, sets `lockedBy`, `lockedAt`, and `leaseExpiresAt`, and returns the claimed document. Because the status changes atomically, concurrent workers cannot successfully claim the same unexpired event. Queries use MongoDB's single-document atomicity; no distributed lock service is needed.
 
-1. The authenticated request is validated as a JSON object with event type, endpoint ObjectId, optional idempotency key, and JSON-compatible payload.
-2. The service looks up an active endpoint with both the supplied endpoint ID and authenticated user ID. Missing/foreign endpoints return 404; disabled endpoints return 409.
-3. The service persists an event with the authenticated user ID, `pending` status, zero attempts, and `nextAttemptAt=now`. The compound idempotency index enforces per-user uniqueness; duplicate key errors return 409.
-4. Only after MongoDB creation succeeds does the API return the event. The API does not deliver it or mark it processed.
-5. List queries combine filters with the authenticated user ID, use creation-date sort and bounded pagination, and count within the same owner scope. Detail reads include safe endpoint metadata and retain access to endpoints deactivated after event creation.
+The claim lease is longer than the configured DNS and HTTP request timeout budgets. Every final state update is conditional on both `status=processing` and the current `lockedBy`, preventing a stale worker from overwriting a later claim. The worker polls again after the configured idle interval rather than creating one timer per event.
 
-## Request Lifecycle
+## Attempt, Delivery, and Crash Recovery
 
-1. Express disables framework identification and installs bounded JSON parsing and request logging. Logs omit URLs, headers, and bodies to avoid accidental secret disclosure.
-2. `/api` routes apply public auth endpoints or bearer-token middleware for protected resources. Zod schemas validate bodies and query/path identifiers.
-3. Controllers translate HTTP input and output and delegate application logic to services.
-4. Services interact with Mongoose models. The health service reports whether MongoDB is connected, connecting, or disconnected.
-5. Unknown routes become the standard 404 API error. Validation, application, and database errors are normalized by the final error middleware; unexpected errors return a generic message without stack traces.
+1. After claim, the worker loads the endpoint including its excluded secret. Missing/disabled endpoints and undecryptable secrets are terminal failures without an HTTP attempt.
+2. It validates the destination and resolves DNS. A transient DNS failure is counted and recorded as a retryable delivery attempt; an unsafe address is a terminal rejection before network access.
+3. Immediately before a network delivery attempt, an owner/lease-conditional event update increments `attemptCount`. A unique `(eventId,attemptNumber)` `DeliveryAttempt` is written as `started` before sending.
+4. The worker serializes the request body once, signs those exact bytes, and sends a direct HTTP(S) POST to the validated pinned address. 2xx is success. HTTP 4xx/5xx, request/connection errors, timeouts, and DNS lookup failures retry. Redirects are not followed and are terminal failures.
+5. The attempt result (including a response body bounded by `DELIVERY_RESPONSE_BODY_MAX_BYTES`) is persisted before the corresponding event transition. Retryable failures save `retryAt` and then transition the event to `retrying` with `nextAttemptAt`; exhausted/permanent failures transition to `failed`.
+6. If a process crashes, a later worker atomically takes over an expired `processing` lease. It reconciles the most recent attempt: recorded success completes the event; recorded failure reapplies its saved retry decision; an unresolved `started` or missing attempt is recorded as an unknown failed attempt and scheduled for retry. A crash before any attempt began makes the event due again.
 
-`GET /api/health` returns application status and database connectivity without exposing connection strings, environment values, or sensitive configuration. A non-connected database produces a degraded response and HTTP 503.
+The worker loop handles transient database errors by logging only the error class and continuing after a poll delay. A crashed worker does not hold a permanent lock. SIGINT/SIGTERM stop new claims and allow the in-flight delivery to finish before MongoDB disconnects.
 
-## Planned Worker Architecture
+### At-least-once, not exactly-once
 
-In a later phase, a worker entrypoint will initialize the same validated configuration and MongoDB connection, claim eligible events, invoke a delivery service, and persist each attempt. The worker will run as a separate Node process from the API while sharing the modular monolith's code. Delivery locking, retry scheduling, concurrency, URL safety, and idempotent downstream delivery must be designed before that implementation. No queue broker or Redis dependency is planned.
+Exactly-once delivery cannot be guaranteed across MongoDB and an arbitrary HTTP receiver without a shared transaction protocol. The receiver may commit its side effect, then the response may be lost or the worker may crash before persisting success. The worker must retry the unknown result, which may repeat the POST. `X-HookRelay-Event-Id` and body `id` are stable; receivers should atomically deduplicate by this ID with their side effect.
 
-## Decisions and Trade-offs
+## Retry Policy
 
-- A modular monolith keeps deployment and local setup simple while separating HTTP and background execution boundaries.
-- Mongoose schemas provide document validation and indexes close to persistence. Cross-document ownership rules remain service responsibilities.
-- Bcrypt uses a cost factor of 12. Password validation caps input at bcrypt's 72-byte limit.
-- Endpoint secrets use AES-256-GCM and a dedicated 32-byte environment key. Losing or rotating the key without migration makes stored secrets undecryptable; key rotation needs an explicit procedure.
-- JWTs are short-lived access credentials. No refresh token or persistent browser storage is implemented in this phase.
-- The frontend proxy avoids development CORS configuration. Deployments should serve the API under the same origin or set `VITE_API_URL` to the API's `/api` base.
-- Request logs omit request URLs and payloads, and endpoint secrets are excluded from model serialization. Future delivery code must also avoid logging decrypted secrets.
-- Response bodies are length-limited in the model because delivery responses can be large or sensitive. Retention and redaction policy remain future decisions.
+For attempt number `n`, the exponential base is:
+
+```text
+base = min(maxDelay, initialDelay × 2^(n - 1))
+delay = min(maxDelay, floor(base × (1 - jitter + 2 × jitter × random())))
+```
+
+`nextAttemptAt` is persisted in MongoDB. The default maximum is five counted attempts; initial delay, maximum delay, jitter ratio, poll interval, and timeouts are environment-configurable. The last configured attempt transitions to `failed` rather than scheduling another retry. Reducing the maximum at runtime is not dynamic; configuration is read at process startup.
+
+## HMAC Request Signing
+
+The worker uses a decrypted endpoint secret only in memory. It creates a Unix-seconds timestamp and signs:
+
+```text
+HMAC-SHA256(secret, timestamp + "." + rawRequestBody)
+```
+
+The header format is `sha256=<lowercase hex digest>`. The exact JSON string passed to the HTTP client is the string signed. Headers include `X-HookRelay-Event-Id`, `X-HookRelay-Event-Type`, `X-HookRelay-Timestamp`, and `X-HookRelay-Signature`. The exported `verifyDeliverySignature` utility uses `timingSafeEqual`; receiving services should verify the raw, unparsed request bytes and enforce a timestamp freshness window to limit replay.
+
+## SSRF Controls and Boundaries
+
+The transport accepts only credential-free HTTP(S) URLs. It rejects localhost/local-only hostnames and checks **every** resolved address against IPv4 and IPv6 public-unicast policy, including loopback, private, link-local, carrier-grade NAT, reserved, mapped/translation, and cloud metadata ranges. Mixed public/private DNS answers are rejected.
+
+After validation, the native HTTP(S) request uses the selected vetted address as its actual `hostname`, not the original DNS name. It preserves the original `Host` header and, for DNS-name HTTPS destinations, original TLS SNI and certificate verification. This avoids a second DNS lookup between validation and connect (the DNS-rebinding window). The native client does not follow redirects, so an endpoint cannot redirect a request to a private address.
+
+This is not a claim that SSRF risk is eliminated. Address registries and cloud-provider ranges evolve; the range policy needs maintenance and deployment egress firewalls should independently restrict internal destinations. `dns.lookup` is raced against a timeout but the operating-system lookup itself cannot be cancelled; a late lookup result is never used to open a socket. The implementation and tests do not cover every network topology, proxy, tunnel, or future special-use range.
+
+## Worker Operations and Configuration
+
+The worker is a separate process that shares the API's MongoDB/configuration:
+
+```powershell
+npm run dev:worker
+npm run build
+npm run start:worker
+```
+
+Environment variables controlling the worker and delivery include `WORKER_POLL_INTERVAL_MS`, `WORKER_LEASE_MS`, `DELIVERY_DNS_TIMEOUT_MS`, `DELIVERY_CONNECTION_TIMEOUT_MS`, `DELIVERY_REQUEST_TIMEOUT_MS`, `DELIVERY_MAX_ATTEMPTS`, `DELIVERY_INITIAL_DELAY_MS`, `DELIVERY_MAX_DELAY_MS`, `DELIVERY_RETRY_JITTER_RATIO`, and `DELIVERY_RESPONSE_BODY_MAX_BYTES`. Defaults and accepted bounds are listed in the root README and `server/.env.example`.
+
+Tests use model mocks for claim/transition/failure behavior, controlled resolver results for SSRF policy, and loopback HTTP servers for transport/timeouts/redirect behavior. They make no requests to third-party services. A live MongoDB replica-set test with multiple worker processes remains necessary to verify the configured deployment topology and indexes.
+
+## Existing Design Decisions
+
+- Mongoose keeps schemas and indexes close to persistence; ownership and valid state changes stay in services.
+- Endpoint secrets are encrypted with AES-256-GCM and a dedicated 32-byte environment key. Losing or rotating the key without migration makes stored secrets undecryptable.
+- Request logs omit URLs, headers, and bodies. Worker logs omit secrets, payloads, and endpoint response bodies.
+- Endpoint URL SSRF validation belongs in the worker immediately before delivery, not only in endpoint creation, because DNS can change after registration.
+- No manual replay, refresh-token flow, queue broker, or exactly-once guarantee is implemented.

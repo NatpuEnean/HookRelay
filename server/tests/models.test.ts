@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { describe, expect, it } from 'vitest';
 import { EndpointModel } from '../src/models/Endpoint.js';
+import { DeliveryAttemptModel } from '../src/models/DeliveryAttempt.js';
 import { EventModel } from '../src/models/Event.js';
 import { UserModel } from '../src/models/User.js';
 
@@ -21,6 +22,30 @@ describe('Mongoose models', () => {
       unique: true,
       partialFilterExpression: { idempotencyKey: { $type: 'string' } }
     });
+  });
+
+  it('supports retrying events, lease indexes, and started delivery attempts', async () => {
+    const leaseIndex = EventModel.schema.indexes().find(
+      ([keys]) => keys.status === 1 && keys.leaseExpiresAt === 1
+    );
+    const event = new EventModel({
+      userId: new Types.ObjectId(),
+      endpointId: new Types.ObjectId(),
+      eventType: 'record.created',
+      payload: { id: '1' },
+      status: 'retrying'
+    });
+    const attempt = new DeliveryAttemptModel({
+      eventId: new Types.ObjectId(),
+      endpointId: new Types.ObjectId(),
+      attemptNumber: 1,
+      status: 'started',
+      duration: 0
+    });
+
+    expect(leaseIndex).toBeDefined();
+    await expect(event.validate()).resolves.toBeUndefined();
+    await expect(attempt.validate()).resolves.toBeUndefined();
   });
 
   it('keeps endpoint secret envelopes out of default JSON serialization', () => {

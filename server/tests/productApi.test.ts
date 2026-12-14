@@ -281,6 +281,12 @@ describe('event API', () => {
       .send({ ...validEventBody, payload: [] });
     expect(invalid.status).toBe(400);
 
+    const invalidEventType = await request(app)
+      .post('/api/events')
+      .set('authorization', authHeader())
+      .send({ ...validEventBody, eventType: 'order.created\r\nX-Injected: true' });
+    expect(invalidEventType.status).toBe(400);
+
     vi.spyOn(EndpointModel, 'findOne').mockResolvedValueOnce(null);
     const missing = await request(app)
       .post('/api/events')

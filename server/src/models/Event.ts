@@ -1,6 +1,6 @@
 import { model, Schema, Types } from 'mongoose';
 
-export type EventStatus = 'pending' | 'processing' | 'delivered' | 'failed';
+export type EventStatus = 'pending' | 'processing' | 'retrying' | 'delivered' | 'failed';
 
 export interface Event {
   userId: Types.ObjectId;
@@ -11,6 +11,10 @@ export interface Event {
   idempotencyKey?: string;
   attemptCount: number;
   nextAttemptAt: Date | null;
+  lockedBy?: string;
+  lockedAt?: Date;
+  leaseExpiresAt?: Date;
+  lastError?: string;
 }
 
 const eventSchema = new Schema<Event>(
@@ -29,13 +33,17 @@ const eventSchema = new Schema<Event>(
     },
     status: {
       type: String,
-      enum: ['pending', 'processing', 'delivered', 'failed'],
+      enum: ['pending', 'processing', 'retrying', 'delivered', 'failed'],
       default: 'pending',
       required: true
     },
     idempotencyKey: { type: String, trim: true, minlength: 1, maxlength: 255 },
     attemptCount: { type: Number, min: 0, default: 0, required: true },
-    nextAttemptAt: { type: Date, default: null }
+    nextAttemptAt: { type: Date, default: null },
+    lockedBy: { type: String, maxlength: 128 },
+    lockedAt: { type: Date },
+    leaseExpiresAt: { type: Date },
+    lastError: { type: String, maxlength: 2000 }
   },
   { timestamps: true }
 );
@@ -49,5 +57,6 @@ eventSchema.index(
 );
 eventSchema.index({ endpointId: 1, createdAt: -1 });
 eventSchema.index({ status: 1, nextAttemptAt: 1 });
+eventSchema.index({ status: 1, leaseExpiresAt: 1 });
 
 export const EventModel = model<Event>('Event', eventSchema);

@@ -225,7 +225,7 @@ export function CreateEndpointPage() {
   );
 }
 
-const statuses: EventStatus[] = ['pending', 'processing', 'delivered', 'failed'];
+const statuses: EventStatus[] = ['pending', 'processing', 'retrying', 'delivered', 'failed'];
 
 export function EventsPage() {
   const [events, setEvents] = useState<HookEvent[]>([]);
