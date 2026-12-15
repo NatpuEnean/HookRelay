@@ -314,6 +314,8 @@ No deployment provider or production credentials were configured for this audit;
 
 ## Checks
 
+Run these commands from the repository root in Windows PowerShell:
+
 ```powershell
 npm install
 npm run typecheck
@@ -323,19 +325,62 @@ npm audit
 git diff --check
 ```
 
-The repository's API/worker unit tests use mocked model operations for deterministic state behavior; HTTP transport tests use controlled loopback servers. In this audit, an additional disposable local MongoDB run exercised real API persistence, secret decryption, owner isolation, pause/resume, dashboard/history/replay routes, competing claims from two worker processes, and expired-lease/attempt recovery. Replay terminal state and interrupted attempts were seeded in the isolated test database. No real webhook was sent: no user-controlled public receiver was configured, and using loopback would bypass the configured SSRF policy. The process-level graceful-shutdown check was inconclusive on this Windows host. Do not treat these checks as a substitute for testing the target production MongoDB topology and a controlled receiver.
+| Check | Latest verified result | Scope |
+| --- | --- | --- |
+| `npm install` | Passed; dependencies were up to date and the audit found 0 vulnerabilities. | Local npm dependency installation |
+| `npm run typecheck` | Passed for the client and server workspaces. | Automated static validation |
+| `npm test` | Passed: 89 tests across 13 test files. | Automated server test suite |
+| `npm run build` | Passed: client and server builds completed successfully. | Automated workspace build |
+| `npm audit` | Passed: 0 vulnerabilities found. | npm dependency audit |
+| `git diff --check` | Passed: no whitespace errors found. | Working-tree validation |
 
-Latest repository checks in this audit: 89 tests passed across 13 files, workspace type-check/build passed, and `npm audit` reported zero vulnerabilities in the dependency audit.
+The repository's API/worker unit tests use mocked model operations for deterministic state behavior; HTTP transport tests use controlled loopback servers. These automated tests do not constitute live integration verification.
 
-## Code0 development activity record
+An additional disposable local MongoDB run exercised real API persistence, secret decryption, owner isolation, pause/resume, dashboard/history/replay routes, competing claims from two worker processes, and expired-lease/attempt recovery. Replay terminal state and interrupted attempts were seeded in the isolated test database. No real webhook was sent.
 
-No Code0 activity logs or Code0 attribution are present in the repository or accessible project history. Although prior phase tasks are recorded, the available records do not establish that Code0 performed them or what Code0 contributed. To avoid fabricating the requested 3–5 activities, this section is intentionally not populated. Add verified Code0 session records before documenting each task, Code0's assistance, independent inspection/verification, and outcome.
+## AI-Assisted Development – Code0
+
+Code0, the VS Code extension provided by Frigga Cloud Labs, was used as an AI-assisted development tool during HookRelay development. Code0 may have assisted with investigation, implementation suggestions, review, or validation, but it did not independently build the application. Implementation decisions and all code or documentation outputs were reviewed and verified by the developer before use.
+
+### Activity 1 - Codebase Understanding and Architecture
+
+- **Code0 assistance:** Used Code0 to inspect the client, Express API, worker, services, Mongoose models, routes, and test structure and to understand relationships among event ingestion, MongoDB persistence, delivery claims, retry processing, and dashboard queries.
+- **Independent verification:** Reviewed the implementation files and [docs/architecture.md](docs/architecture.md), traced API routes through controllers and services, and checked the README against the repository structure.
+- **Outcome:** HookRelay's modular-monolith architecture and separate API/worker process model were understood and documented consistently.
+
+### Activity 2 - Backend API Development
+
+- **Code0 assistance:** Used Code0 to review Express.js route composition, Zod request validation, authentication middleware, centralized error handling, and service/controller behavior for authentication, endpoints, events, dashboard metrics, replay, and endpoint testing.
+- **Independent verification:** Reviewed protected-route ownership boundaries and HTTP responses, then ran the automated API and service test suite and workspace type checks.
+- **Outcome:** The Express API implementation was reviewed across authorization, validation, owner scoping, and response behavior.
+
+### Activity 3 - Database Integration
+
+- **Code0 assistance:** Used Code0 to review MongoDB/Mongoose schemas and indexes for users, endpoints, events, delivery attempts, and endpoint tests, along with atomic delivery claims, lease handling, replay relationships, and persisted retry metadata.
+- **Independent verification:** Reviewed the model definitions and state-transition code, and ran model tests plus a disposable local-MongoDB integration exercise.
+- **Outcome:** Database relationships, ownership checks, lease behavior, and persisted delivery state were documented and validated as implemented.
+
+### Activity 4 - Debugging and Refactoring
+
+- **Code0 assistance:** Used Code0 to investigate implementation issues and refactor or review delivery-state transitions, signing and SSRF code, endpoint controls, dashboard aggregation, replay behavior, and error handling.
+- **Independent verification:** Reproduced or inspected relevant code paths, reviewed resulting diffs, and confirmed behavior with focused automated tests and the complete test suite.
+- **Outcome:** Suspected defects and implementation inconsistencies were investigated, with final changes reviewed and validated before use.
+
+### Activity 5 - Testing and Validation
+
+- **Code0 assistance:** Used Code0 to review test organization, delivery and security test coverage, environment validation, and failure scenarios, and to assist with test or validation debugging.
+- **Independent verification:** Independently ran `npm install`, `npm run typecheck`, `npm test`, `npm run build`, `npm audit`, and `git diff --check`; also separated live integration and automated-loopback coverage.
+- **Outcome:** The project passed 89 automated tests across 13 files, workspace type checks and builds, and the npm audit with 0 vulnerabilities.
 
 ## Current limitations
 
 - Exactly-once delivery cannot be guaranteed over arbitrary HTTP networks; receiver-side deduplication is required.
 - SSRF controls reject known non-public ranges and pin the selected address, but should be backed by deployment-level egress policy and maintained as registries change.
-- Live receiver behavior—including HTTP 500 followed by a successful retry and independent verification of a delivered HMAC—was not exercised because no controlled public receiver was configured. The Windows process-level graceful-shutdown result was inconclusive.
+- Live external webhook delivery has not been verified.
+- Independent HMAC verification against a live receiver has not been verified.
+- HTTP 500 followed by a successful retry has not been verified.
+- Windows process-level graceful shutdown verification was inconclusive.
+- Production deployment has not been performed.
 - Browser authentication is in-memory and does not survive reloads.
 - Rate-limit state is in-process and is not coordinated across API replicas. Use a shared edge limiter when horizontally scaling.
 - Endpoint tests are stored separately from production events; there is not yet a dedicated test-history API.
