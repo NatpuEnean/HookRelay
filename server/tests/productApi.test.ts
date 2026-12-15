@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { EndpointModel } from '../src/models/Endpoint.js';
+import { DeliveryAttemptModel } from '../src/models/DeliveryAttempt.js';
+import { EndpointTestModel } from '../src/models/EndpointTest.js';
 import { EventModel } from '../src/models/Event.js';
 import { UserModel } from '../src/models/User.js';
 import { decryptEndpointSecret } from '../src/utils/secretEncryption.js';
@@ -43,14 +45,17 @@ function endpointDocument(
   return endpoint;
 }
 
-function eventDocument(owner = userId): InstanceType<typeof EventModel> {
+function eventDocument(
+  owner = userId,
+  status: 'pending' | 'processing' | 'retrying' | 'delivered' | 'failed' = 'pending'
+): InstanceType<typeof EventModel> {
   const event = new EventModel({
     _id: eventId,
     userId: owner,
     endpointId,
     eventType: 'order.created',
     payload: { orderId: 'ORD-1', amount: 1499 },
-    status: 'pending',
+    status,
     attemptCount: 0,
     nextAttemptAt: new Date('2026-01-01T00:00:00.000Z')
   });
@@ -164,6 +169,53 @@ describe('authentication API', () => {
 });
 
 describe('endpoint API', () => {
+  it('pauses queued deliveries and resumes them without disabling the endpoint', async () => {
+    const endpoint = endpointDocument();
+    const updateEndpointSpy = vi.spyOn(EndpointModel, 'findOneAndUpdate').mockImplementation(((
+      _filter: unknown,
+      update: { $set: { paused: boolean } }
+    ) => {
+      endpoint.paused = update.$set.paused;
+      return Promise.resolve(endpoint) as never;
+    }) as never);
+    const updateEventsSpy = vi.spyOn(EventModel, 'updateMany').mockResolvedValue({} as never);
+
+    const paused = await request(app)
+      .post(`/api/endpoints/${endpointId}/pause`)
+      .set('authorization', authHeader());
+    const resumed = await request(app)
+      .post(`/api/endpoints/${endpointId}/resume`)
+      .set('authorization', authHeader());
+
+    expect(paused.status).toBe(200);
+    expect(paused.body.endpoint).toMatchObject({ enabled: true, paused: true });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.endpoint).toMatchObject({ enabled: true, paused: false });
+    expect(updateEndpointSpy.mock.calls[0]?.[0]).toMatchObject({
+      _id: endpointId.toString(),
+      userId,
+      enabled: true
+    });
+    expect(updateEventsSpy.mock.calls[0]?.[0]).toMatchObject({
+      status: { $in: ['pending', 'retrying'] }
+    });
+    expect(updateEventsSpy.mock.calls[1]?.[0]).toMatchObject({ status: 'paused' });
+  });
+
+  it('does not allow a different user to start an endpoint test', async () => {
+    vi.spyOn(EndpointModel, 'findOne').mockReturnValue({
+      select: vi.fn().mockResolvedValue(null)
+    } as never);
+    const createTest = vi.spyOn(EndpointTestModel, 'create');
+
+    const response = await request(app)
+      .post(`/api/endpoints/${endpointId}/test`)
+      .set('authorization', authHeader(otherUserId.toString()));
+
+    expect(response.status).toBe(404);
+    expect(createTest).not.toHaveBeenCalled();
+  });
+
   it('creates an owned endpoint with an encrypted secret returned only at creation', async () => {
     const createSpy = vi.spyOn(EndpointModel, 'create').mockResolvedValue(endpointDocument() as never);
 
@@ -181,6 +233,7 @@ describe('endpoint API', () => {
 
     const query = { sort: vi.fn().mockResolvedValue([endpointDocument()]) };
     const findSpy = vi.spyOn(EndpointModel, 'find').mockReturnValue(query as never);
+    vi.spyOn(DeliveryAttemptModel, 'aggregate').mockResolvedValue([] as never);
     const listed = await request(app).get('/api/endpoints').set('authorization', authHeader());
     expect(listed.status).toBe(200);
     expect(listed.body.endpoints[0]).not.toHaveProperty('secret');
@@ -211,6 +264,7 @@ describe('endpoint API', () => {
     expect(findOneSpy).toHaveBeenCalledWith({ _id: endpointId.toString(), userId: otherUserId, deletedAt: null });
 
     const updateSpy = vi.spyOn(EndpointModel, 'findOneAndUpdate').mockResolvedValueOnce(owned as never);
+    vi.spyOn(EventModel, 'updateMany').mockResolvedValue({} as never);
     const updated = await request(app)
       .patch(`/api/endpoints/${endpointId}`)
       .set('authorization', authHeader())
@@ -218,7 +272,7 @@ describe('endpoint API', () => {
     expect(updated.status).toBe(200);
     expect(updateSpy).toHaveBeenCalledWith(
       { _id: endpointId.toString(), userId, deletedAt: null },
-      { $set: { name: 'Updated orders', enabled: false } },
+      { $set: { name: 'Updated orders', enabled: false, paused: false } },
       { new: true, runValidators: true }
     );
 
@@ -321,7 +375,7 @@ describe('event API', () => {
     vi.spyOn(EventModel, 'countDocuments').mockResolvedValue(41);
 
     const response = await request(app)
-      .get('/api/events?page=2&limit=20&status=pending&eventType=order.created&endpointId=' + endpointId)
+      .get('/api/events?page=2&limit=20&status=pending&eventType=order.created&endpointId=' + endpointId + '&search=order.created')
       .set('authorization', authHeader());
 
     expect(response.status).toBe(200);
@@ -330,9 +384,58 @@ describe('event API', () => {
       userId,
       status: 'pending',
       eventType: 'order.created',
-      endpointId
+      endpointId,
+      $or: [{ eventType: { $regex: 'order\\.created', $options: 'i' } }]
     });
+
     expect(chain.skip).toHaveBeenCalledWith(20);
+  });
+
+  it('returns paginated delivery attempts without exposing stored response bodies', async () => {
+    const event = eventDocument();
+    const eventLookup = { select: vi.fn().mockResolvedValue(event) };
+    const executionLookup = { select: vi.fn().mockResolvedValue([event]) };
+    vi.spyOn(EventModel, 'findOne').mockReturnValue(eventLookup as never);
+    vi.spyOn(EventModel, 'find').mockReturnValue(executionLookup as never);
+    const attempt = new DeliveryAttemptModel({
+      eventId,
+      endpointId,
+      attemptNumber: 1,
+      status: 'failed',
+      responseStatus: 503,
+      responseBody: 'sensitive receiver response',
+      errorMessage: 'Webhook endpoint returned HTTP 503.',
+      duration: 22,
+      attemptedAt: new Date('2026-01-01T00:00:01.000Z'),
+      retryAt: new Date('2026-01-01T00:00:02.000Z')
+    });
+    const attemptQuery = {
+      sort: vi.fn().mockReturnThis(),
+      skip: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      select: vi.fn().mockResolvedValue([attempt])
+    };
+    const findAttempts = vi.spyOn(DeliveryAttemptModel, 'find').mockReturnValue(attemptQuery as never);
+    vi.spyOn(DeliveryAttemptModel, 'countDocuments').mockResolvedValue(21);
+
+    const response = await request(app)
+      .get(`/api/events/${eventId}/attempts?page=2&limit=20&status=failed`)
+      .set('authorization', authHeader());
+
+    expect(response.status).toBe(200);
+    expect(response.body.pagination).toEqual({ page: 2, limit: 20, total: 21, totalPages: 2 });
+    expect(response.body.attempts[0]).toMatchObject({
+      attemptNumber: 1,
+      status: 'failed',
+      responseStatus: 503,
+      retryAt: '2026-01-01T00:00:02.000Z'
+    });
+    expect(response.body.attempts[0]).not.toHaveProperty('responseBody');
+    expect(findAttempts).toHaveBeenCalledWith({
+      eventId: { $in: [eventId] },
+      status: 'failed'
+    });
+    expect(attemptQuery.skip).toHaveBeenCalledWith(20);
   });
 
   it('prevents cross-user event access and returns endpoint metadata without secrets', async () => {
@@ -350,5 +453,72 @@ describe('event API', () => {
     expect(details.status).toBe(200);
     expect(details.body.endpoint).toMatchObject({ id: endpointId.toString(), name: 'Orders' });
     expect(details.body.endpoint).not.toHaveProperty('secret');
+  });
+
+  it('creates a separate replay execution while preserving stable identity and attribution', async () => {
+    const original = eventDocument(userId, 'delivered');
+    const sourceQuery = {
+      select: vi.fn().mockResolvedValue(original)
+    };
+    vi.spyOn(EventModel, 'findOne')
+      .mockResolvedValueOnce(original as never)
+      .mockReturnValueOnce(sourceQuery as never);
+    const reserveSpy = vi.spyOn(EventModel, 'findOneAndUpdate').mockImplementation(((
+      _filter: unknown,
+      update: { $set: { activeReplayId: Types.ObjectId } }
+    ) => {
+      original.activeReplayId = update.$set.activeReplayId;
+      return Promise.resolve(original) as never;
+    }) as never);
+    const createSpy = vi.spyOn(EventModel, 'create').mockImplementation((async (
+      input: Record<string, unknown>
+    ) => {
+      const replay = new EventModel(input);
+      replay.set('createdAt', new Date());
+      return replay;
+    }) as never);
+
+    const response = await request(app)
+      .post(`/api/events/${eventId}/replay`)
+      .set('authorization', authHeader());
+
+    expect(response.status).toBe(202);
+    const created = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(created).toMatchObject({
+      replayOf: eventId,
+      sourceEventId: eventId,
+      replayInitiatedBy: userId,
+      status: 'pending',
+      attemptCount: 0
+    });
+    expect(created._id).toBeInstanceOf(Types.ObjectId);
+    expect(reserveSpy.mock.calls[0]?.[0]).toMatchObject({
+      _id: eventId,
+      status: { $in: ['failed', 'delivered'] },
+      activeReplayId: { $exists: false }
+    });
+    expect(response.body.event.replayInitiatedBy).toBe(userId.toString());
+    expect(response.body.event.id).not.toBe(eventId.toString());
+  });
+
+  it('rejects overlapping replays and prevents cross-user replay access', async () => {
+    vi.spyOn(EventModel, 'findOne').mockResolvedValueOnce(null);
+    const hidden = await request(app)
+      .post(`/api/events/${eventId}/replay`)
+      .set('authorization', authHeader(otherUserId.toString()));
+    expect(hidden.status).toBe(404);
+
+    const original = eventDocument(userId, 'failed');
+    vi.mocked(EventModel.findOne)
+      .mockResolvedValueOnce(original as never)
+      .mockReturnValueOnce({
+        select: vi.fn().mockResolvedValue(original)
+      } as never);
+    vi.spyOn(EventModel, 'findOneAndUpdate').mockResolvedValueOnce(null);
+    const duplicate = await request(app)
+      .post(`/api/events/${eventId}/replay`)
+      .set('authorization', authHeader());
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe('replay_in_progress');
   });
 });

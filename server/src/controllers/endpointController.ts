@@ -4,8 +4,10 @@ import {
   deleteEndpoint,
   getEndpoint,
   listEndpoints,
+  setEndpointPaused,
   updateEndpoint
 } from '../services/endpointService.js';
+import { testEndpoint } from '../services/endpointTestService.js';
 import { AppError } from '../utils/AppError.js';
 import { resourceIdSchema } from '../validators/endpointSchemas.js';
 
@@ -41,4 +43,20 @@ export const update: RequestHandler = async (request, response) => {
 export const remove: RequestHandler = async (request, response) => {
   await deleteEndpoint(getUserId(request), getEndpointId(request));
   response.status(204).end();
+};
+
+export const pause: RequestHandler = async (request, response) => {
+  response.json({
+    endpoint: await setEndpointPaused(getUserId(request), getEndpointId(request), true)
+  });
+};
+
+export const resume: RequestHandler = async (request, response) => {
+  response.json({
+    endpoint: await setEndpointPaused(getUserId(request), getEndpointId(request), false)
+  });
+};
+
+export const test: RequestHandler = async (request, response) => {
+  response.json({ result: await testEndpoint(getUserId(request), getEndpointId(request)) });
 };

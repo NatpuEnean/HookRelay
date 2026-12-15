@@ -7,6 +7,7 @@ export interface Endpoint {
   url: string;
   secret: EncryptedSecret;
   enabled: boolean;
+  paused: boolean;
   deletedAt: Date | null;
 }
 
@@ -40,6 +41,7 @@ const endpointSchema = new Schema<Endpoint>(
     },
     secret: { type: encryptedSecretSchema, required: true, select: false },
     enabled: { type: Boolean, default: true, required: true },
+    paused: { type: Boolean, default: false, required: true },
     deletedAt: { type: Date, default: null }
   },
   {

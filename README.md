@@ -96,7 +96,7 @@ Every endpoint route requires authentication. Endpoint ownership is derived from
 - `POST /api/endpoints` creates an endpoint (201). Supply `{ "name": "Orders", "url": "https://example.com/hooks" }`. The response contains an `endpoint` and a randomly generated `secret`; save the secret immediately because it is returned only at creation. Its AES-256-GCM envelope is stored in MongoDB.
 - `GET /api/endpoints` lists the caller's active endpoints. Secrets are never included.
 - `GET /api/endpoints/:id` reads a caller-owned endpoint without its secret.
-- `PATCH /api/endpoints/:id` accepts one or more of `name`, `url`, and `enabled`. Unknown fields are rejected.
+- `PATCH /api/endpoints/:id` accepts one or more of `name`, `url`, `enabled`, and `paused`. Unknown fields are rejected.
 - `DELETE /api/endpoints/:id` deactivates the endpoint and retains it for existing event history.
 
 Only valid HTTP(S) URLs without embedded credentials are accepted. Attempting to access another user's endpoint returns 404.
@@ -137,8 +137,20 @@ The endpoint must belong to the caller and be enabled. Events are persisted befo
 
 #### Retrieve events
 
-- `GET /api/events` supports `page` (default 1), `limit` (default 20, maximum 100), `status` (`pending`, `processing`, `retrying`, `delivered`, `failed`), `eventType`, `endpointId`, and `sort=asc|desc` (default `desc`, by creation date). The result contains `events` and `{ "page", "limit", "total", "totalPages" }` pagination metadata.
-- `GET /api/events/:id` returns the event plus safe endpoint metadata (id, name, URL, enabled state). All event queries are scoped to the authenticated user.
+- `GET /api/events` supports `page` (default 1), `limit` (default 20, maximum 100), `status` (`pending`, `processing`, `retrying`, `paused`, `delivered`, `failed`), `eventType`, `endpointId`, and `sort=asc|desc` (default `desc`, by creation date). The result contains `events` and `{ "page", "limit", "total", "totalPages" }` pagination metadata.
+- `GET /api/events` also accepts `search`, matching event type text or an exact event ID.
+- `GET /api/events/:id` returns the event plus safe endpoint metadata (id, name, URL, enabled and paused states). All event queries are scoped to the authenticated user.
+- `GET /api/events/:id/attempts` returns paginated attempts (`page`, `limit`, optional `status=started|succeeded|failed`): attempt number, status, HTTP status, safe error, duration, attempt time, retry time, and execution event ID. Remote response bodies and endpoint secrets are intentionally excluded.
+- `POST /api/events/:id/replay` accepts delivered or failed events and returns `202` with a new execution event. The original event, status, and attempts remain unchanged. The new execution links to the original with `replayOf`; its outgoing body ID and `X-HookRelay-Event-Id` remain the original stable ID. A conditional MongoDB reservation prevents overlapping replay runs. Replay metadata records the initiating user and timestamp. Replay is a new delivery and may repeat an external side effect; receiver-side deduplication remains necessary.
+
+### Dashboard and endpoint controls
+
+- `GET /api/dashboard` returns MongoDB-derived metrics and recent activity. Event-state counts and success rate use original events created in the trailing 30 days. Success rate is `delivered / (delivered + failed)` and excludes non-terminal events. Average latency is the mean successful-attempt duration in that window. Endpoint totals count active, non-deleted endpoints at request time. Recent activity contains at most 12 user-owned attempts from the same 30-day window. Replay executions do not inflate logical event totals; replay attempts are included in latency and activity.
+- `POST /api/endpoints/:id/pause` and `POST /api/endpoints/:id/resume` temporarily hold and release queued events without changing the endpoint enabled state. `PATCH /api/endpoints/:id` also accepts `paused`; `enabled` continues to control whether new events may be created.
+- `POST /api/endpoints/:id/test` sends a signed `hookrelay.endpoint.test` request through the regular SSRF checks, pinned HTTP transport, HMAC signing, and timeout settings. Test results are stored separately from production events. The response includes the actual result status, HTTP status, duration, and safe error message; a remote failure is never reported as success. Disabled and foreign endpoints are rejected.
+- `GET /api/endpoints` includes the most recent successful and failed production delivery timestamps. Endpoint URLs/status are available to the owner; secrets are never included in reads.
+
+Pausing an endpoint holds queued deliveries in `paused` state for resume; disabling prevents new event ingestion and fails queued paused events. The worker checks endpoint state before starting delivery. A request already transmitted is allowed to finish because it cannot be recalled.
 
 ## Delivery worker
 
@@ -149,6 +161,7 @@ The worker polls MongoDB for due `pending` and `retrying` events, claims each us
 ```text
 pending  ──claim──> processing ──2xx────────> delivered
                          │
+                         ├──endpoint paused──> paused ──resume──> pending
                          ├──retryable error──> retrying ──due claim──> processing
                          └──permanent/exhausted──────────> failed
 ```
@@ -204,7 +217,18 @@ This is defense in depth, not a claim that SSRF risk is eliminated: address regi
 
 ## Frontend
 
-The client provides Register, Login, Dashboard, Endpoints, Create Endpoint, Events, and Event Details routes. Dashboard totals come from backend endpoint/event queries, not seeded analytics. The access token is held in JavaScript memory and sent as a bearer token; reloading the page requires signing in again. This avoids persistent browser token storage, but is not a substitute for a future HttpOnly-cookie/session design if persistent sessions are needed.
+The client provides Register, Login, Dashboard, Endpoints, Create/Edit Endpoint, Events, Event Details, and Settings routes. Dashboard values come from the backend aggregation API, not seeded analytics. Endpoint tools include enable/disable, edit, test, and last success/failure timestamps. Event details show attempt history, response status, retry time, and replay controls. The access token is held in JavaScript memory and sent as a bearer token; reloading the page requires signing in again. This avoids persistent browser token storage, but is not a substitute for a future HttpOnly-cookie/session design if persistent sessions are needed.
+
+## Security and deployment
+
+- Passwords use bcrypt; JWT verification accepts only HS256 and checks expiry. Resource queries are scoped to the authenticated owner.
+- Endpoint secrets are encrypted with AES-256-GCM at rest, excluded from default selection/serialization, and shown only once at endpoint creation.
+- Delivery targets are re-resolved, public-address checked, and IP-pinned for each send. Redirects are not followed. Endpoint testing uses the same secure transport.
+- JSON request bodies are capped at 1 MiB. Login, registration, endpoint testing, and API traffic have process-local rate limits. Configure `TRUST_PROXY_HOPS` only for the known number of trusted reverse proxies.
+- CORS is disabled unless explicit origins are configured through the comma-separated `CORS_ORIGINS` allowlist. Same-origin deployments and Vite's `/api` proxy do not require cross-origin access.
+- Request logs omit paths, headers, request/response bodies, and secrets. API errors do not include stack traces or raw database messages.
+
+For deployment, provide unique strong `JWT_SECRET` and `ENDPOINT_ENCRYPTION_KEY` values, a production MongoDB URI with authentication/TLS, `NODE_ENV=production`, the browser origin in `CORS_ORIGINS` when the UI is cross-origin, and the correct `TRUST_PROXY_HOPS` behind a reverse proxy. Build with `npm run build`, serve the client from a static host or reverse proxy, run the API with `npm run start --workspace server`, and run one or more workers with `npm run start:worker --workspace server`. Enforce outbound egress restrictions at the network layer and use TLS for public traffic.
 
 ## Checks
 
@@ -222,3 +246,5 @@ API and worker tests use mocked model operations for deterministic state behavio
 - SSRF controls reject known non-public ranges and pin the selected address, but should be backed by deployment-level egress policy and maintained as registries change.
 - Worker tests mock MongoDB operations; a live multi-worker MongoDB integration run is still required before production rollout.
 - Browser authentication is in-memory and does not survive reloads.
+- Rate-limit state is in-process and is not coordinated across API replicas. Use a shared edge limiter when horizontally scaling.
+- Endpoint tests are stored separately from production events; there is not yet a dedicated test-history API.

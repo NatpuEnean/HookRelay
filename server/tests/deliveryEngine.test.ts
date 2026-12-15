@@ -114,6 +114,7 @@ describe('webhook delivery', () => {
       responseStatus: 202,
       responseBody: 'accepted'
     });
+
     const deps = dependencies({ sendRequest });
 
     await processClaimedEvent(processingEvent(), workerId, deps);
@@ -154,6 +155,25 @@ describe('webhook delivery', () => {
       lockedBy: workerId,
       leaseExpiresAt: { $gt: now }
     });
+  });
+
+  it('uses the original event identity for a replay execution delivery', async () => {
+    mockEndpointLookup(endpoint());
+    const event = processingEvent(0);
+    const originalEventId = new Types.ObjectId();
+    event.sourceEventId = originalEventId;
+    mockAttemptStartAndFinish(processingEvent(1), 'succeeded');
+    const sendRequest = vi.fn().mockResolvedValue({ responseStatus: 200, responseBody: '' });
+
+    await processClaimedEvent(event, workerId, dependencies({ sendRequest }));
+
+    const [, rawBody, headers] = sendRequest.mock.calls[0] as [
+      typeof safeDestination,
+      string,
+      Record<string, string>
+    ];
+    expect(JSON.parse(rawBody).id).toBe(originalEventId.toString());
+    expect(headers['x-hookrelay-event-id']).toBe(originalEventId.toString());
   });
 
   it.each([400, 500])('schedules an HTTP %s response for retry', async (status) => {
@@ -319,6 +339,33 @@ describe('webhook delivery', () => {
     expect(sendRequest).not.toHaveBeenCalled();
     expect(eventUpdates.mock.calls[0]?.[1]).toMatchObject({
       $set: { status: 'failed', lastError: 'The endpoint is disabled.' }
+    });
+
+  });
+
+  it('holds a claimed event without an attempt while its endpoint is paused', async () => {
+    const pausedEndpoint = endpoint();
+    pausedEndpoint.paused = true;
+    mockEndpointLookup(pausedEndpoint);
+    const eventUpdates = vi.spyOn(EventModel, 'findOneAndUpdate').mockResolvedValue(
+      processingEvent() as never
+    );
+    const createAttempt = vi.spyOn(DeliveryAttemptModel, 'create');
+    const resolveDestination = vi.fn();
+    const sendRequest = vi.fn();
+
+    await processClaimedEvent(
+      processingEvent(),
+      workerId,
+      dependencies({ resolveDestination, sendRequest })
+    );
+
+    expect(resolveDestination).not.toHaveBeenCalled();
+    expect(sendRequest).not.toHaveBeenCalled();
+    expect(createAttempt).not.toHaveBeenCalled();
+    expect(eventUpdates.mock.calls[0]?.[1]).toMatchObject({
+      $set: { status: 'paused', nextAttemptAt: null },
+      $unset: { lockedBy: 1, lockedAt: 1, leaseExpiresAt: 1 }
     });
   });
 });

@@ -23,7 +23,8 @@ export const updateEndpointSchema = z
   .object({
     name: nameSchema.optional(),
     url: endpointUrlSchema.optional(),
-    enabled: z.boolean().optional()
+    enabled: z.boolean().optional(),
+    paused: z.boolean().optional()
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, 'At least one field must be provided.');

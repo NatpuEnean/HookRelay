@@ -17,11 +17,14 @@ export interface Endpoint {
   name: string;
   url: string;
   enabled: boolean;
+  paused: boolean;
   createdAt: string;
   updatedAt: string;
+  lastSuccessfulDeliveryAt: string | null;
+  mostRecentFailureAt: string | null;
 }
 
-export type EventStatus = 'pending' | 'processing' | 'retrying' | 'delivered' | 'failed';
+export type EventStatus = 'pending' | 'processing' | 'retrying' | 'paused' | 'delivered' | 'failed';
 
 export interface HookEvent {
   id: string;
@@ -32,6 +35,48 @@ export interface HookEvent {
   attemptCount: number;
   nextAttemptAt: string | null;
   createdAt: string;
+  replayOf?: string;
+  replayInitiatedBy?: string;
+  replayInitiatedAt?: string;
+  lastError?: string;
+}
+
+export interface DeliveryAttempt {
+  attemptNumber: number;
+  status: 'started' | 'succeeded' | 'failed';
+  responseStatus: number | null;
+  errorMessage: string | null;
+  duration: number;
+  attemptedAt: string;
+  retryAt: string | null;
+  executionEventId: string;
+}
+
+export interface DashboardMetrics {
+  windowDays: number;
+  events: {
+    total: number;
+    delivered: number;
+    failed: number;
+    pending: number;
+    retrying: number;
+    paused: number;
+    processing: number;
+    deliverySuccessRate: number;
+    averageDeliveryLatencyMs: number | null;
+  };
+  endpoints: { total: number; enabled: number };
+  recentActivity: Array<{
+    eventId: string;
+    eventType: string;
+    endpointId: string;
+    attemptNumber: number;
+    status: string;
+    responseStatus: number | null;
+    errorMessage: string | null;
+    duration: number;
+    attemptedAt: string;
+  }>;
 }
 
 export interface EventList {
@@ -76,17 +121,39 @@ export const api = {
       method: 'POST',
       body: jsonBody(input)
     }),
-  updateEndpoint: (id: string, input: Partial<Pick<Endpoint, 'name' | 'url' | 'enabled'>>) =>
+  updateEndpoint: (id: string, input: Partial<Pick<Endpoint, 'name' | 'url' | 'enabled' | 'paused'>>) =>
     request<{ endpoint: Endpoint }>(`/endpoints/${id}`, {
       method: 'PATCH',
       body: jsonBody(input)
     }),
+  endpoint: (id: string) =>
+    request<{ endpoint: Endpoint }>(`/endpoints/${id}`),
+  pauseEndpoint: (id: string) =>
+    request<{ endpoint: Endpoint }>(`/endpoints/${id}/pause`, { method: 'POST' }),
+  resumeEndpoint: (id: string) =>
+    request<{ endpoint: Endpoint }>(`/endpoints/${id}/resume`, { method: 'POST' }),
+  testEndpoint: (id: string) =>
+    request<{ result: {
+      id: string;
+      status: 'succeeded' | 'failed';
+      responseStatus: number | null;
+      errorMessage: string | null;
+      duration: number;
+      attemptedAt: string;
+    } }>(`/endpoints/${id}/test`, { method: 'POST' }),
   deleteEndpoint: (id: string) =>
     request<void>(`/endpoints/${id}`, { method: 'DELETE' }),
   events: (query: URLSearchParams = new URLSearchParams()) =>
     request<EventList>(`/events${query.size ? `?${query.toString()}` : ''}`),
   event: (id: string) =>
-    request<{ event: HookEvent; endpoint: Pick<Endpoint, 'id' | 'name' | 'url' | 'enabled'> }>(
+    request<{ event: HookEvent; endpoint: Pick<Endpoint, 'id' | 'name' | 'url' | 'enabled' | 'paused'> }>(
       `/events/${id}`
-    )
+    ),
+  attempts: (id: string, query: URLSearchParams = new URLSearchParams()) =>
+    request<{ attempts: DeliveryAttempt[]; pagination: EventList['pagination'] }>(
+      `/events/${id}/attempts${query.size ? `?${query.toString()}` : ''}`
+    ),
+  replayEvent: (id: string) =>
+    request<{ event: HookEvent }>(`/events/${id}/replay`, { method: 'POST' }),
+  dashboard: () => request<DashboardMetrics>('/dashboard')
 };

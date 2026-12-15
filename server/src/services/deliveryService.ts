@@ -77,6 +77,10 @@ export async function processClaimedEvent(
     await failWithoutAttempt(eventId, workerId, 'The endpoint is disabled.', dependencies.now());
     return;
   }
+  if (endpoint.paused) {
+    await transitionProcessingEvent(eventId, workerId, 'paused', dependencies.now());
+    return;
+  }
 
   let secret: string;
   try {
@@ -144,8 +148,10 @@ export async function processClaimedEvent(
     return;
   }
 
+  const stableEventId =
+    event.sourceEventId instanceof Types.ObjectId ? event.sourceEventId : eventId;
   const rawBody = JSON.stringify({
-    id: eventId.toString(),
+    id: stableEventId.toString(),
     eventType: event.eventType,
     createdAt: createdAt.toISOString(),
     payload: event.payload
@@ -153,7 +159,7 @@ export async function processClaimedEvent(
   const timestamp = Math.floor(attemptStartedAt.getTime() / 1000).toString();
   const headers = {
     'content-type': 'application/json',
-    'x-hookrelay-event-id': eventId.toString(),
+    'x-hookrelay-event-id': stableEventId.toString(),
     'x-hookrelay-event-type': event.eventType,
     'x-hookrelay-timestamp': timestamp,
     'x-hookrelay-signature': signDeliveryRequest(secret, timestamp, rawBody)

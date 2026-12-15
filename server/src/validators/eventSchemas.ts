@@ -30,11 +30,18 @@ export const eventListQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
-    status: z.enum(['pending', 'processing', 'retrying', 'delivered', 'failed']).optional(),
+    status: z.enum(['pending', 'processing', 'retrying', 'paused', 'delivered', 'failed']).optional(),
     eventType: z.string().trim().min(1).max(200).optional(),
     endpointId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+    search: z.string().trim().min(1).max(200).optional(),
     sort: z.enum(['asc', 'desc']).default('desc')
   })
   .strict();
 
 export const eventIdSchema = resourceIdSchema;
+
+export const attemptListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(['started', 'succeeded', 'failed']).optional()
+}).strict();

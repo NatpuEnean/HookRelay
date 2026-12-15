@@ -35,6 +35,7 @@ const deliveryAttemptSchema = new Schema<DeliveryAttempt>(
 
 deliveryAttemptSchema.index({ eventId: 1, attemptNumber: 1 }, { unique: true });
 deliveryAttemptSchema.index({ endpointId: 1, attemptedAt: -1 });
+deliveryAttemptSchema.index({ attemptedAt: -1, status: 1 });
 
 export const DeliveryAttemptModel = model<DeliveryAttempt>(
   'DeliveryAttempt',

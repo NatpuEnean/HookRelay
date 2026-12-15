@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, type Endpoint, type EventStatus, type HookEvent } from '../lib/api';
+import { useAuth } from '../auth/AuthContext';
+import { api, type DashboardMetrics, type Endpoint, type EventStatus, type HookEvent } from '../lib/api';
 import { Button, EmptyState, Field, Loading, Notice, Panel, StatusBadge } from '../components/ui';
 
 function PageHeading({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) {
@@ -22,63 +23,97 @@ function formatDate(value: string | null): string {
 }
 
 export function DashboardPage() {
-  const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
-  const [totalEvents, setTotalEvents] = useState(0);
-  const [pendingEvents, setPendingEvents] = useState(0);
+  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    Promise.all([api.endpoints(), api.events(new URLSearchParams({ limit: '1' })), api.events(new URLSearchParams({ status: 'pending', limit: '1' }))])
-      .then(([endpointResult, eventResult, pendingResult]) => {
-        setEndpoints(endpointResult.endpoints);
-        setTotalEvents(eventResult.pagination.total);
-        setPendingEvents(pendingResult.pagination.total);
-      })
+    api.dashboard()
+      .then(setMetrics)
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load dashboard data.'))
       .finally(() => setLoading(false));
   }, []);
 
-  const stats = [
-    { label: 'Total endpoints', value: endpoints.length },
-    { label: 'Enabled endpoints', value: endpoints.filter((endpoint) => endpoint.enabled).length },
-    { label: 'Total events', value: totalEvents },
-    { label: 'Pending events', value: pendingEvents }
-  ];
-
   return (
     <>
-      <PageHeading title="Overview" description="A live snapshot of your HookRelay workspace." />
+      <PageHeading title="Overview" description={`Workspace delivery metrics · rolling ${metrics?.windowDays ?? 30}-day event window`} />
       {error && <Notice>{error}</Notice>}
-      {loading ? <Loading label="Loading workspace metrics…" /> : (
+      {loading ? <Loading label="Loading workspace metrics…" /> : metrics && (
         <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {stats.map((stat) => (
+            {[
+              { label: 'Events', value: metrics.events.total },
+              { label: 'Delivered', value: metrics.events.delivered },
+              { label: 'Failed', value: metrics.events.failed },
+              { label: 'Pending', value: metrics.events.pending },
+              { label: 'Retrying', value: metrics.events.retrying },
+              { label: 'Paused', value: metrics.events.paused },
+              { label: 'Total endpoints', value: metrics.endpoints.total },
+              { label: 'Enabled endpoints', value: metrics.endpoints.enabled },
+              { label: 'Avg delivery latency', value: metrics.events.averageDeliveryLatencyMs === null ? '—' : `${metrics.events.averageDeliveryLatencyMs} ms` }
+            ].map((stat) => (
               <Panel key={stat.label}>
                 <p className="text-sm font-medium text-slate-500">{stat.label}</p>
                 <p className="mt-4 text-3xl font-semibold tracking-tight">{stat.value}</p>
               </Panel>
             ))}
           </div>
+          <div className="mt-6 grid gap-5 lg:grid-cols-2">
+            <Panel>
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="font-semibold">Delivery success rate</h2>
+                  <p className="mt-1 text-sm text-slate-500">Delivered / (delivered + failed)</p>
+                </div>
+                <p className="text-3xl font-semibold text-emerald-800">{(metrics.events.deliverySuccessRate * 100).toFixed(1)}%</p>
+              </div>
+              <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label="Delivery success rate" aria-valuenow={Math.round(metrics.events.deliverySuccessRate * 100)} aria-valuemin={0} aria-valuemax={100}>
+                <div className="h-full rounded-full bg-emerald-600" style={{ width: `${metrics.events.deliverySuccessRate * 100}%` }} />
+              </div>
+              <p className="mt-3 text-xs text-slate-500">{metrics.events.processing} currently processing</p>
+            </Panel>
+            <Panel>
+              <h2 className="font-semibold">Event status distribution</h2>
+              <div className="mt-4 space-y-3">
+                {([
+                  ['Delivered', metrics.events.delivered, 'bg-emerald-600'],
+                  ['Failed', metrics.events.failed, 'bg-rose-500'],
+                  ['Pending', metrics.events.pending, 'bg-amber-500'],
+                  ['Retrying', metrics.events.retrying, 'bg-orange-500'],
+                  ['Paused', metrics.events.paused, 'bg-violet-500'],
+                  ['Processing', metrics.events.processing, 'bg-sky-500']
+                ] as const).map(([label, count, color]) => (
+                  <div key={label} className="grid grid-cols-[90px_1fr_36px] items-center gap-3 text-sm">
+                    <span className="capitalize text-slate-600">{label}</span>
+                    <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                      <div className={`h-full rounded-full ${color}`} style={{ width: `${metrics.events.total ? count / metrics.events.total * 100 : 0}%` }} />
+                    </div>
+                    <span className="text-right font-medium">{count}</span>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          </div>
           <Panel className="mt-7">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h2 className="font-semibold">Endpoints</h2>
-                <p className="mt-1 text-sm text-slate-500">Destination URLs connected to your workspace.</p>
+                <h2 className="font-semibold">Recent delivery activity</h2>
+                <p className="mt-1 text-sm text-slate-500">Latest attempts in the rolling {metrics.windowDays}-day window.</p>
               </div>
-              <Link to="/endpoints/new" className="text-sm font-semibold text-emerald-800 hover:text-emerald-950">Add endpoint</Link>
+              <Link to="/events" className="text-sm font-semibold text-emerald-800 hover:text-emerald-950">View events</Link>
             </div>
-            {endpoints.length === 0 ? (
-              <EmptyState>No endpoints yet. Create one to start accepting events.</EmptyState>
+            {metrics.recentActivity.length === 0 ? (
+              <EmptyState>No delivery attempts in this time window.</EmptyState>
             ) : (
               <ul className="mt-5 divide-y divide-slate-100">
-                {endpoints.slice(0, 5).map((endpoint) => (
-                  <li key={endpoint.id} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
+                {metrics.recentActivity.map((activity, index) => (
+                  <li key={`${activity.eventId}-${activity.attemptNumber}-${index}`} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{endpoint.name}</p>
-                      <p className="mt-1 truncate text-sm text-slate-500">{endpoint.url}</p>
+                      <Link to={`/events/${activity.eventId}`} className="text-sm font-semibold text-emerald-800 hover:text-emerald-950">{activity.eventType}</Link>
+                      <p className="mt-1 text-xs text-slate-500">Attempt {activity.attemptNumber} · {formatDate(activity.attemptedAt)} · {activity.duration} ms{activity.responseStatus ? ` · HTTP ${activity.responseStatus}` : ''}</p>
+                      {activity.errorMessage && <p className="mt-1 text-xs text-rose-700">{activity.errorMessage}</p>}
                     </div>
-                    <StatusBadge status={endpoint.enabled ? 'enabled' : 'disabled'} />
+                    <StatusBadge status={activity.status} />
                   </li>
                 ))}
               </ul>
@@ -95,6 +130,8 @@ export function EndpointsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [testResults, setTestResults] = useState<Record<string, string>>({});
+  const [busyEndpoint, setBusyEndpoint] = useState('');
 
   async function loadEndpoints(): Promise<void> {
     try {
@@ -109,17 +146,55 @@ export function EndpointsPage() {
 
   useEffect(() => { void loadEndpoints(); }, []);
 
-  async function toggle(endpoint: Endpoint): Promise<void> {
+  async function togglePause(endpoint: Endpoint): Promise<void> {
+    setBusyEndpoint(endpoint.id);
+    setError('');
+    try {
+      const result = endpoint.paused
+        ? await api.resumeEndpoint(endpoint.id)
+        : await api.pauseEndpoint(endpoint.id);
+      setEndpoints((current) => current.map((item) => item.id === endpoint.id ? result.endpoint : item));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to update endpoint.');
+    } finally {
+      setBusyEndpoint('');
+    }
+  }
+
+  async function toggleEnabled(endpoint: Endpoint): Promise<void> {
+    setBusyEndpoint(endpoint.id);
     setError('');
     try {
       const result = await api.updateEndpoint(endpoint.id, { enabled: !endpoint.enabled });
       setEndpoints((current) => current.map((item) => item.id === endpoint.id ? result.endpoint : item));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to update endpoint.');
+    } finally {
+      setBusyEndpoint('');
+    }
+  }
+
+  async function test(endpoint: Endpoint): Promise<void> {
+    setBusyEndpoint(endpoint.id);
+    setError('');
+    try {
+      const { result } = await api.testEndpoint(endpoint.id);
+      setTestResults((current) => ({
+        ...current,
+        [endpoint.id]: result.status === 'succeeded'
+          ? `Test delivered · HTTP ${result.responseStatus} · ${result.duration} ms`
+          : `Test failed${result.responseStatus ? ` · HTTP ${result.responseStatus}` : ''}: ${result.errorMessage}`
+      }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to test endpoint.');
+    } finally {
+      setBusyEndpoint('');
     }
   }
 
   async function remove(endpoint: Endpoint): Promise<void> {
+    if (!window.confirm(`Deactivate ${endpoint.name}? Existing event history will be retained.`)) return;
+    setBusyEndpoint(endpoint.id);
     setError('');
     try {
       await api.deleteEndpoint(endpoint.id);
@@ -127,6 +202,8 @@ export function EndpointsPage() {
       setNotice(`${endpoint.name} was deactivated. Its event history is retained.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to deactivate endpoint.');
+    } finally {
+      setBusyEndpoint('');
     }
   }
 
@@ -149,16 +226,25 @@ export function EndpointsPage() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-3">
                     <h2 className="font-semibold">{endpoint.name}</h2>
-                    <StatusBadge status={endpoint.enabled ? 'enabled' : 'disabled'} />
+                    <StatusBadge status={!endpoint.enabled ? 'disabled' : endpoint.paused ? 'paused' : 'enabled'} />
                   </div>
                   <p className="mt-2 break-all text-sm text-slate-500">{endpoint.url}</p>
                   <p className="mt-1 text-xs text-slate-400">Created {formatDate(endpoint.createdAt)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Last success: {formatDate(endpoint.lastSuccessfulDeliveryAt)} · Most recent failure: {formatDate(endpoint.mostRecentFailureAt)}</p>
+                  {testResults[endpoint.id] && <p className="mt-2 text-sm text-slate-700" role="status">{testResults[endpoint.id]}</p>}
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" onClick={() => void toggle(endpoint)}>
+                  <Link to={`/endpoints/${endpoint.id}/edit`} className="inline-flex items-center rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50">Edit</Link>
+                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id} onClick={() => void test(endpoint)}>
+                    Test
+                  </Button>
+                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id || !endpoint.enabled} onClick={() => void togglePause(endpoint)}>
+                    {endpoint.paused ? 'Resume' : 'Pause'}
+                  </Button>
+                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id} onClick={() => void toggleEnabled(endpoint)}>
                     {endpoint.enabled ? 'Disable' : 'Enable'}
                   </Button>
-                  <Button type="button" className="bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50" onClick={() => void remove(endpoint)}>
+                  <Button type="button" className="bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50" disabled={busyEndpoint === endpoint.id} onClick={() => void remove(endpoint)}>
                     Deactivate
                   </Button>
                 </div>
@@ -225,13 +311,79 @@ export function CreateEndpointPage() {
   );
 }
 
-const statuses: EventStatus[] = ['pending', 'processing', 'retrying', 'delivered', 'failed'];
+export function EditEndpointPage() {
+  const { id = '' } = useParams();
+  const navigate = useNavigate();
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.endpoint(id)
+      .then(({ endpoint }) => {
+        setName(endpoint.name);
+        setUrl(endpoint.url);
+        setEnabled(endpoint.enabled);
+        setPaused(endpoint.paused);
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load endpoint.'))
+      .finally(() => setLoading(false));
+  }, [id]);
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setSubmitting(true);
+    setError('');
+    try {
+      await api.updateEndpoint(id, { name: name.trim(), url: url.trim(), enabled, paused });
+      navigate('/endpoints', { replace: true });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to update endpoint.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeading title="Edit endpoint" description="Update the destination and delivery state. The existing signing secret is unchanged." />
+      {error && <div className="mb-4"><Notice>{error}</Notice></div>}
+      {loading ? <Loading label="Loading endpoint…" /> : (
+        <Panel className="max-w-2xl">
+          <form className="space-y-5" onSubmit={submit}>
+            <Field label="Endpoint name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
+            <Field label="Destination URL" type="url" required value={url} onChange={(event) => setUrl(event.target.value)} />
+            <label className="flex items-center gap-3 text-sm text-slate-700">
+              <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+              Endpoint enabled (disabled endpoints reject event ingestion)
+            </label>
+            <label className="flex items-center gap-3 text-sm text-slate-700">
+              <input type="checkbox" checked={paused} disabled={!enabled} onChange={(event) => setPaused(event.target.checked)} />
+              Pause queued deliveries
+            </label>
+            <div className="flex gap-3">
+              <Button type="submit" disabled={submitting}>{submitting ? 'Saving…' : 'Save changes'}</Button>
+              <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" onClick={() => navigate('/endpoints')}>Cancel</Button>
+            </div>
+          </form>
+        </Panel>
+      )}
+    </>
+  );
+}
+
+const statuses: EventStatus[] = ['pending', 'processing', 'retrying', 'paused', 'delivered', 'failed'];
 
 export function EventsPage() {
   const [events, setEvents] = useState<HookEvent[]>([]);
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [status, setStatus] = useState('');
   const [eventType, setEventType] = useState('');
+  const [search, setSearch] = useState('');
   const [endpointId, setEndpointId] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -246,6 +398,7 @@ export function EventsPage() {
     const query = new URLSearchParams({ page: String(page), limit: '20', sort: 'desc' });
     if (status) query.set('status', status);
     if (eventType.trim()) query.set('eventType', eventType.trim());
+    if (search.trim()) query.set('search', search.trim());
     if (endpointId) query.set('endpointId', endpointId);
     setLoading(true);
     setError('');
@@ -256,7 +409,7 @@ export function EventsPage() {
       })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load events.'))
       .finally(() => setLoading(false));
-  }, [page, status, eventType, endpointId]);
+  }, [page, status, eventType, endpointId, search]);
 
   function changeFilter(change: () => void): void {
     setPage(1);
@@ -270,7 +423,8 @@ export function EventsPage() {
       <PageHeading title="Events" description="Inspect persisted events and their current delivery state." />
       {error && <div className="mb-4"><Notice>{error}</Notice></div>}
       <Panel>
-        <div className="mb-5 grid gap-3 md:grid-cols-3">
+        <div className="mb-5 grid gap-3 md:grid-cols-4">
+          <Field label="Search" value={search} onChange={(event) => changeFilter(() => setSearch(event.target.value))} placeholder="Event type or event ID" />
           <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
             Status
             <select className="mt-2 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal normal-case text-slate-800" value={status} onChange={(event) => changeFilter(() => setStatus(event.target.value))}>
@@ -326,41 +480,146 @@ export function EventsPage() {
 export function EventDetailsPage() {
   const { id = '' } = useParams();
   const [data, setData] = useState<Awaited<ReturnType<typeof api.event>> | null>(null);
+  const [attempts, setAttempts] = useState<Awaited<ReturnType<typeof api.attempts>>['attempts']>([]);
+  const [attemptPage, setAttemptPage] = useState(1);
+  const [attemptTotalPages, setAttemptTotalPages] = useState(1);
+  const [attemptStatus, setAttemptStatus] = useState('');
   const [error, setError] = useState('');
+  const [replayNotice, setReplayNotice] = useState('');
+  const [replaying, setReplaying] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
-    api.event(id)
-      .then(setData)
+    const query = new URLSearchParams({ page: String(attemptPage), limit: '20' });
+    if (attemptStatus) query.set('status', attemptStatus);
+    Promise.all([api.event(id), api.attempts(id, query)])
+      .then(([eventResult, attemptResult]) => {
+        setData(eventResult);
+        setAttempts(attemptResult.attempts);
+        setAttemptTotalPages(Math.max(attemptResult.pagination.totalPages, 1));
+      })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load event.'))
-  }, [id]);
+  }, [id, attemptPage, attemptStatus]);
+
+  async function replay(): Promise<void> {
+    if (!window.confirm('Replay this event now? The destination may receive the same event again.')) return;
+    setReplaying(true);
+    setError('');
+    setReplayNotice('');
+    try {
+      const result = await api.replayEvent(id);
+      setReplayNotice('Replay queued as a new delivery execution with the original event identity.');
+      navigate(`/events/${result.event.id}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to replay event.');
+      setReplaying(false);
+    }
+  }
 
   return (
     <>
-      <PageHeading title="Event details" description="Payload, endpoint, and scheduling metadata." action={<Link to="/events" className="text-sm font-semibold text-emerald-800">← Back to events</Link>} />
+      <PageHeading title="Event details" description="Payload, execution history, and delivery scheduling." action={<Link to="/events" className="text-sm font-semibold text-emerald-800">← Back to events</Link>} />
+      {replayNotice && <div className="mb-4"><Notice success>{replayNotice}</Notice></div>}
       {error ? <Notice>{error}</Notice> : !data ? <Loading label="Loading event…" /> : (
         <div className="grid gap-5 lg:grid-cols-3">
           <Panel className="lg:col-span-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-semibold">{data.event.eventType}</h2>
-              <StatusBadge status={data.event.status} />
+              <div className="flex items-center gap-3">
+                <StatusBadge status={data.event.status} />
+                {['failed', 'delivered'].includes(data.event.status) && (
+                  <Button type="button" disabled={replaying} onClick={() => void replay()}>{replaying ? 'Queueing…' : 'Replay event'}</Button>
+                )}
+              </div>
             </div>
             <dl className="mt-6 grid gap-4 sm:grid-cols-2">
               <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Event ID</dt><dd className="mt-1 break-all font-mono text-sm">{data.event.id}</dd></div>
               <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Attempt count</dt><dd className="mt-1 text-sm">{data.event.attemptCount}</dd></div>
               <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Created</dt><dd className="mt-1 text-sm">{formatDate(data.event.createdAt)}</dd></div>
               <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Next attempt</dt><dd className="mt-1 text-sm">{formatDate(data.event.nextAttemptAt)}</dd></div>
+              {data.event.replayOf && <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Replay of</dt><dd className="mt-1 break-all font-mono text-sm">{data.event.replayOf}</dd></div>}
+              {data.event.replayInitiatedAt && <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Replay initiated</dt><dd className="mt-1 text-sm">{formatDate(data.event.replayInitiatedAt)}</dd></div>}
             </dl>
+            {data.event.lastError && <p className="mt-5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">Latest delivery issue: {data.event.lastError}</p>}
             <h3 className="mt-8 text-sm font-semibold">Payload</h3>
             <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-emerald-100">{JSON.stringify(data.event.payload, null, 2)}</pre>
+            <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Delivery timeline</h3>
+              <label className="text-xs font-medium text-slate-600">
+                Attempt status
+                <select className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-1 text-sm" value={attemptStatus} onChange={(event) => { setAttemptPage(1); setAttemptStatus(event.target.value); }}>
+                  <option value="">All</option>
+                  <option value="started">Started</option>
+                  <option value="succeeded">Succeeded</option>
+                  <option value="failed">Failed</option>
+                </select>
+              </label>
+            </div>
+            {attempts.length === 0 ? <EmptyState>No delivery attempts have been recorded.</EmptyState> : (
+              <ol className="mt-4 space-y-4 border-l border-slate-200 pl-5">
+                {attempts.map((attempt) => (
+                  <li key={`${attempt.executionEventId}-${attempt.attemptNumber}`} className="relative">
+                    <span className="absolute -left-[25px] top-1.5 h-2.5 w-2.5 rounded-full bg-emerald-600" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">Attempt {attempt.attemptNumber}</span>
+                      <StatusBadge status={attempt.status} />
+                      {attempt.responseStatus && <span className="text-xs text-slate-500">HTTP {attempt.responseStatus}</span>}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">{formatDate(attempt.attemptedAt)} · {attempt.duration} ms</p>
+                    {attempt.errorMessage && <p className="mt-1 text-sm text-rose-700">{attempt.errorMessage}</p>}
+                    {attempt.retryAt && <p className="mt-1 text-xs text-amber-800">Retry scheduled for {formatDate(attempt.retryAt)}</p>}
+                    {attempt.executionEventId !== data.event.id && <p className="mt-1 break-all font-mono text-[11px] text-slate-400">Execution {attempt.executionEventId}</p>}
+                  </li>
+                ))}
+              </ol>
+            )}
+            {attempts.length > 0 && (
+              <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 text-sm">
+                <span className="text-slate-500">Attempt page {attemptPage} of {attemptTotalPages}</span>
+                <div className="flex gap-2">
+                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={attemptPage <= 1} onClick={() => setAttemptPage((page) => page - 1)}>Previous</Button>
+                  <Button type="button" disabled={attemptPage >= attemptTotalPages} onClick={() => setAttemptPage((page) => page + 1)}>Next</Button>
+                </div>
+              </div>
+            )}
           </Panel>
           <Panel>
             <h2 className="font-semibold">Endpoint</h2>
             <p className="mt-4 text-sm font-medium">{data.endpoint.name}</p>
             <p className="mt-2 break-all text-sm text-slate-500">{data.endpoint.url}</p>
-            <div className="mt-4"><StatusBadge status={data.endpoint.enabled ? 'enabled' : 'disabled'} /></div>
+            <div className="mt-4"><StatusBadge status={!data.endpoint.enabled ? 'disabled' : data.endpoint.paused ? 'paused' : 'enabled'} /></div>
           </Panel>
         </div>
       )}
+    </>
+  );
+}
+
+export function SettingsPage() {
+  const { user } = useAuth();
+
+  return (
+    <>
+      <PageHeading title="Settings" description="Profile, security, and browser session information." />
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Panel>
+          <h2 className="font-semibold">User profile</h2>
+          <dl className="mt-5 space-y-4 text-sm">
+            <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Name</dt><dd className="mt-1">{user?.name ?? '—'}</dd></div>
+            <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt><dd className="mt-1">{user?.email ?? '—'}</dd></div>
+          </dl>
+          <p className="mt-5 text-xs text-slate-500">Profile editing is not currently supported.</p>
+        </Panel>
+        <Panel>
+          <h2 className="font-semibold">Security</h2>
+          <ul className="mt-5 space-y-3 text-sm text-slate-600">
+            <li>Authentication uses a signed bearer access token.</li>
+            <li>The token is held in JavaScript memory and is not written to browser storage.</li>
+            <li>Reloading this page ends the local session; sign in again to continue.</li>
+            <li>Endpoint signing secrets are shown only once at endpoint creation and encrypted at rest.</li>
+          </ul>
+        </Panel>
+      </div>
     </>
   );
 }

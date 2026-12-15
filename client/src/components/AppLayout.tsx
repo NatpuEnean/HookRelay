@@ -4,7 +4,8 @@ import { useAuth } from '../auth/AuthContext';
 const links = [
   { to: '/', label: 'Overview', end: true },
   { to: '/endpoints', label: 'Endpoints', end: false },
-  { to: '/events', label: 'Events', end: false }
+  { to: '/events', label: 'Events', end: false },
+  { to: '/settings', label: 'Settings', end: false }
 ];
 
 export function AppLayout() {

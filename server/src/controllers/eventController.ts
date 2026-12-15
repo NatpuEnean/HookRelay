@@ -1,7 +1,17 @@
 import type { Request, RequestHandler } from 'express';
-import { createEvent, getEvent, listEvents } from '../services/eventService.js';
+import {
+  createEvent,
+  getEvent,
+  listEventAttempts,
+  listEvents,
+  replayEvent
+} from '../services/eventService.js';
 import { AppError } from '../utils/AppError.js';
-import { eventIdSchema, eventListQuerySchema } from '../validators/eventSchemas.js';
+import {
+  attemptListQuerySchema,
+  eventIdSchema,
+  eventListQuerySchema
+} from '../validators/eventSchemas.js';
 
 function getUserId(request: Express.Request): string {
   if (!request.auth) {
@@ -22,4 +32,15 @@ export const list: RequestHandler = async (request, response) => {
 export const get: RequestHandler = async (request, response) => {
   const { id } = eventIdSchema.parse(request.params);
   response.json(await getEvent(getUserId(request), id));
+};
+
+export const replay: RequestHandler = async (request, response) => {
+  const { id } = eventIdSchema.parse(request.params);
+  response.status(202).json({ event: await replayEvent(getUserId(request), id) });
+};
+
+export const attempts: RequestHandler = async (request, response) => {
+  const { id } = eventIdSchema.parse(request.params);
+  const filters = attemptListQuerySchema.parse(request.query);
+  response.json(await listEventAttempts(getUserId(request), id, filters));
 };

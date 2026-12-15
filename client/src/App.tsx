@@ -7,7 +7,9 @@ import {
   DashboardPage,
   EndpointsPage,
   EventDetailsPage,
-  EventsPage
+  EventsPage,
+  EditEndpointPage,
+  SettingsPage
 } from './pages/WorkspacePages';
 
 function ProtectedWorkspace() {
@@ -26,8 +28,10 @@ function App() {
             <Route index element={<DashboardPage />} />
             <Route path="/endpoints" element={<EndpointsPage />} />
             <Route path="/endpoints/new" element={<CreateEndpointPage />} />
+            <Route path="/endpoints/:id/edit" element={<EditEndpointPage />} />
             <Route path="/events" element={<EventsPage />} />
             <Route path="/events/:id" element={<EventDetailsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

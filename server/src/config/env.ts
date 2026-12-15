@@ -6,6 +6,10 @@ dotenv.config();
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
+  CORS_ORIGINS: z.string().default('').transform((value) =>
+    value.split(',').map((origin) => origin.trim()).filter(Boolean)
+  ),
   MONGODB_URI: z
     .string()
     .regex(/^mongodb(?:\+srv)?:\/\//, 'Must be a MongoDB connection string'),

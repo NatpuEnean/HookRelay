@@ -45,7 +45,7 @@ export async function transitionProcessingEvent(
   now: Date,
   options: { nextAttemptAt?: Date | null; lastError?: string } = {}
 ): Promise<boolean> {
-  if (!['retrying', 'delivered', 'failed'].includes(status)) {
+  if (!['retrying', 'paused', 'delivered', 'failed'].includes(status)) {
     throw new Error(`Invalid event transition from processing to ${status}.`);
   }
 
@@ -74,6 +74,12 @@ export async function transitionProcessingEvent(
     },
     { new: true, runValidators: true }
   );
+  if (update?.replayOf && (status === 'delivered' || status === 'failed')) {
+    await EventModel.updateOne(
+      { _id: update.replayOf, activeReplayId: eventId },
+      { $unset: { activeReplayId: 1, activeReplayLeaseUntil: 1 } }
+    );
+  }
   return update !== null;
 }
 
