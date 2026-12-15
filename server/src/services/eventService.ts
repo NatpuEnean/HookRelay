@@ -33,6 +33,7 @@ export interface SafeEvent {
   replayOf?: string;
   replayInitiatedBy?: string;
   replayInitiatedAt?: Date;
+  replayInProgress?: boolean;
   lastError?: string;
 }
 
@@ -193,7 +194,7 @@ export async function replayEvent(userId: string, id: string): Promise<SafeEvent
         activeReplayLeaseUntil: new Date(Date.now() + 5 * 60_000)
       }
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!sourceEvent) {
     throw new AppError(409, 'replay_in_progress', 'A replay for this event is already in progress.');
@@ -317,8 +318,19 @@ export async function getEvent(userId: string, id: string): Promise<{
     throw new AppError(404, 'endpoint_not_found', 'The event endpoint was not found.');
   }
 
+  let replayInProgress = false;
+  if (event.activeReplayId) {
+    const activeReplay = await EventModel.findOne({
+      _id: event.activeReplayId,
+      userId: event.userId
+    }).select('status');
+    replayInProgress = activeReplay
+      ? !['delivered', 'failed'].includes(activeReplay.status)
+      : event.activeReplayLeaseUntil instanceof Date && event.activeReplayLeaseUntil.getTime() > Date.now();
+  }
+
   return {
-    event: toSafeEvent(event),
+    event: { ...toSafeEvent(event), replayInProgress },
     endpoint: {
       id: endpoint._id.toString(),
       name: endpoint.name,

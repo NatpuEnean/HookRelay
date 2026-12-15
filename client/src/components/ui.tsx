@@ -1,13 +1,27 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
+type ButtonVariant = 'primary' | 'secondary' | 'muted' | 'danger';
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+};
+
+const buttonVariants: Record<ButtonVariant, string> = {
+  primary: 'bg-emerald-700 text-white hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-700 disabled:hover:bg-slate-200',
+  secondary: 'bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-600 disabled:ring-slate-200 disabled:hover:bg-slate-100',
+  muted: 'bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:bg-slate-100 disabled:text-slate-600 disabled:hover:bg-slate-100',
+  danger: 'bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50 disabled:bg-rose-50 disabled:ring-rose-200 disabled:hover:bg-rose-50'
+};
+
 export function Button({
   children,
+  variant = 'primary',
   className = '',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement>) {
+}: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
+      className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed ${buttonVariants[variant]} ${className}`}
       {...props}
     >
       {children}

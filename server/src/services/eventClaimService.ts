@@ -65,7 +65,7 @@ async function recoverExpiredLease(workerId: string, now: Date): Promise<void> {
         leaseExpiresAt: new Date(now.getTime() + env.WORKER_LEASE_MS)
       }
     },
-    { new: true, sort: { leaseExpiresAt: 1, createdAt: 1 } }
+    { returnDocument: 'after', sort: { leaseExpiresAt: 1, createdAt: 1 } }
   );
 
   if (!recovered) return;
@@ -125,7 +125,7 @@ export async function claimNextEvent(
       }
     },
     {
-      new: true,
+      returnDocument: 'after',
       sort: { nextAttemptAt: 1, createdAt: 1 },
       runValidators: true
     }

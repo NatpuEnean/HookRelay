@@ -1,6 +1,60 @@
 # HookRelay
 
-HookRelay is a webhook event management platform built as a React + TypeScript frontend and an Express + TypeScript API backed by MongoDB. It implements user authentication, endpoint management, event ingestion, and an independently executable delivery worker.
+HookRelay is a reliable webhook delivery and event management platform built with MongoDB, Express.js, React.js, and Node.js, featuring asynchronous delivery, automatic retries, HMAC request signing, event replay, and delivery observability.
+
+## Problem and overview
+
+Webhook producers should not have to wait for an external receiver to respond before persisting an event. HookRelay accepts authenticated events into MongoDB, then independent workers deliver them asynchronously, record attempts, and retry transient failures. The dashboard exposes event state, endpoint health, and delivery history.
+
+### Key features
+
+- Bearer-token authentication, owner-scoped APIs, bcrypt password hashing, and encrypted endpoint secrets.
+- Event ingestion and filtering with a React dashboard, including dashboard-based test-event creation.
+- MongoDB-backed asynchronous delivery, atomic worker claims, expiring leases, persisted retry scheduling, and crash recovery.
+- HMAC-SHA256 signed requests, bounded attempt-response storage, and SSRF checks with DNS validation, address pinning, and redirects disabled.
+- Endpoint pause/resume, endpoint testing, event replay, attempt history, and delivery analytics.
+
+### Technology stack
+
+- **Frontend:** React 19, TypeScript, React Router, Vite 6, Tailwind CSS 4.
+- **Backend:** Node.js 20+, Express 5, TypeScript, Mongoose 9, Zod 4.
+- **Persistence and delivery:** MongoDB, independent Node worker processes, native HTTP(S) transport.
+- **Security:** bcryptjs, HS256 JWTs, AES-256-GCM secret encryption, HMAC-SHA256 signatures.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  Browser[React SPA] -->|Bearer-authenticated JSON API| API[Express API]
+  API -->|Persist events and endpoint state| Mongo[(MongoDB)]
+  Worker[Standalone delivery worker(s)] -->|Atomic claims, leases, attempts| Mongo
+  Worker -->|Pinned HMAC-signed HTTP POST| Receiver[Registered HTTP(S) receiver]
+  Browser -->|Vite /api proxy in development| API
+```
+
+### Event lifecycle
+
+```text
+Authenticated POST /api/events
+  -> validate owner and enabled endpoint
+  -> persist pending event
+  -> worker atomically claims due event
+  -> create delivery attempt and send signed request
+  -> delivered (2xx), retrying (retryable failure), or failed
+  -> optional replay creates a separate linked execution
+```
+
+### Database schema overview
+
+| Collection | Purpose |
+| --- | --- |
+| `users` | Normalized unique email, profile name, and bcrypt password hash. |
+| `endpoints` | Owner, destination, enabled/paused state, and AES-GCM secret envelope. |
+| `events` | Owner, endpoint, payload, event state, retry/lease metadata, idempotency key, and replay links. |
+| `deliveryattempts` | Per-execution attempt number, outcome, bounded response data, and retry schedule. |
+| `endpointtests` | Separate history for signed endpoint test requests; not mixed with production events. |
+
+See [docs/architecture.md](docs/architecture.md) for indexes, state transitions, recovery behavior, signing, and security boundaries.
 
 ## Requirements and setup
 
@@ -219,6 +273,12 @@ This is defense in depth, not a claim that SSRF risk is eliminated: address regi
 
 The client provides Register, Login, Dashboard, Endpoints, Create/Edit Endpoint, Events, Event Details, and Settings routes. Dashboard values come from the backend aggregation API, not seeded analytics. Endpoint tools include enable/disable, edit, test, and last success/failure timestamps. Event details show attempt history, response status, retry time, and replay controls. The access token is held in JavaScript memory and sent as a bearer token; reloading the page requires signing in again. This avoids persistent browser token storage, but is not a substitute for a future HttpOnly-cookie/session design if persistent sessions are needed.
 
+### Screenshots
+
+These captures use a disposable local demo account and API-backed MongoDB data; no webhook delivery was triggered.
+
+![HookRelay dashboard with live event and endpoint metrics](docs/dashboard-screenshot.png)
+
 ## Security and deployment
 
 - Passwords use bcrypt; JWT verification accepts only HS256 and checks expiry. Resource queries are scoped to the authenticated owner.
@@ -226,25 +286,56 @@ The client provides Register, Login, Dashboard, Endpoints, Create/Edit Endpoint,
 - Delivery targets are re-resolved, public-address checked, and IP-pinned for each send. Redirects are not followed. Endpoint testing uses the same secure transport.
 - JSON request bodies are capped at 1 MiB. Login, registration, endpoint testing, and API traffic have process-local rate limits. Configure `TRUST_PROXY_HOPS` only for the known number of trusted reverse proxies.
 - CORS is disabled unless explicit origins are configured through the comma-separated `CORS_ORIGINS` allowlist. Same-origin deployments and Vite's `/api` proxy do not require cross-origin access.
-- Request logs omit paths, headers, request/response bodies, and secrets. API errors do not include stack traces or raw database messages.
+- Request logs omit URLs, headers, request/response bodies, and secrets. Unexpected API 5xx responses log only the error class, method, and route template; client responses omit stack traces and raw database messages.
 
-For deployment, provide unique strong `JWT_SECRET` and `ENDPOINT_ENCRYPTION_KEY` values, a production MongoDB URI with authentication/TLS, `NODE_ENV=production`, the browser origin in `CORS_ORIGINS` when the UI is cross-origin, and the correct `TRUST_PROXY_HOPS` behind a reverse proxy. Build with `npm run build`, serve the client from a static host or reverse proxy, run the API with `npm run start --workspace server`, and run one or more workers with `npm run start:worker --workspace server`. Enforce outbound egress restrictions at the network layer and use TLS for public traffic.
+### Environment variables
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `MONGODB_URI` | Yes | MongoDB connection string; use authenticated TLS in production. |
+| `JWT_SECRET` | Yes | Unique secret of at least 32 characters. Generate a random value; the checked-in example is blank and rejected. |
+| `ENDPOINT_ENCRYPTION_KEY` | Yes | Base64-encoded 32-byte AES-256 key. Losing it without a migration makes stored endpoint secrets unreadable. |
+| `NODE_ENV` | No | `development`, `test`, or `production`; defaults to `development`. |
+| `PORT` | No | API listen port; defaults to `3000`. |
+| `CORS_ORIGINS` | No | Comma-separated exact browser origins; empty by default. |
+| `TRUST_PROXY_HOPS` | No | Number of trusted reverse-proxy hops; default `0`. |
+| `JWT_ACCESS_TOKEN_TTL_SECONDS` | No | Access-token expiry in seconds; defaults to `900`. |
+| `WORKER_POLL_INTERVAL_MS`, `WORKER_LEASE_MS` | No | Worker polling and claim lease; see [retry configuration](#retry-configuration) and `.env.example` for bounds. |
+| `DELIVERY_*` | No | DNS/network timeouts, retry limits/backoff, and response storage cap; see [retry configuration](#retry-configuration). |
+
+### Separate production processes
+
+No deployment provider or production credentials were configured for this audit; **deployment was not performed**. For a deployment:
+
+1. **API:** configure the required environment variables, build with `npm run build --workspace server`, run `npm run start --workspace server`, and monitor `GET /api/health` (returns `503` unless MongoDB is connected).
+2. **Worker:** run one or more `npm run start:worker --workspace server` processes with the same MongoDB, JWT, encryption, and delivery configuration. Use the platform's process manager to restart failed workers and forward termination signals.
+3. **Frontend:** set `$env:VITE_API_URL = 'https://api.example.com/api'`, build with `npm run build --workspace client`, then serve `client/dist` from a static host or reverse proxy. Set `CORS_ORIGINS` to the exact public frontend origin at the API.
+4. Terminate TLS at a trusted edge, set `TRUST_PROXY_HOPS` to the actual trusted proxy count, restrict outbound network egress independently of the in-app SSRF checks, and keep secrets in the hosting platform's secret manager.
 
 ## Checks
 
 ```powershell
+npm install
 npm run typecheck
 npm test
 npm run build
+npm audit
+git diff --check
 ```
 
-API and worker tests use mocked model operations for deterministic state behavior; the HTTP transport tests use controlled loopback servers and do not require a running MongoDB. MongoDB-specific atomicity should also be exercised against the production MongoDB topology before deployment. See [docs/architecture.md](docs/architecture.md) for detailed claim, delivery, recovery, and security flows.
+The repository's API/worker unit tests use mocked model operations for deterministic state behavior; HTTP transport tests use controlled loopback servers. In this audit, an additional disposable local MongoDB run exercised real API persistence, secret decryption, owner isolation, pause/resume, dashboard/history/replay routes, competing claims from two worker processes, and expired-lease/attempt recovery. Replay terminal state and interrupted attempts were seeded in the isolated test database. No real webhook was sent: no user-controlled public receiver was configured, and using loopback would bypass the configured SSRF policy. The process-level graceful-shutdown check was inconclusive on this Windows host. Do not treat these checks as a substitute for testing the target production MongoDB topology and a controlled receiver.
+
+Latest repository checks in this audit: 89 tests passed across 13 files, workspace type-check/build passed, and `npm audit` reported zero vulnerabilities in the dependency audit.
+
+## Code0 development activity record
+
+No Code0 activity logs or Code0 attribution are present in the repository or accessible project history. Although prior phase tasks are recorded, the available records do not establish that Code0 performed them or what Code0 contributed. To avoid fabricating the requested 3–5 activities, this section is intentionally not populated. Add verified Code0 session records before documenting each task, Code0's assistance, independent inspection/verification, and outcome.
 
 ## Current limitations
 
 - Exactly-once delivery cannot be guaranteed over arbitrary HTTP networks; receiver-side deduplication is required.
 - SSRF controls reject known non-public ranges and pin the selected address, but should be backed by deployment-level egress policy and maintained as registries change.
-- Worker tests mock MongoDB operations; a live multi-worker MongoDB integration run is still required before production rollout.
+- Live receiver behavior—including HTTP 500 followed by a successful retry and independent verification of a delivered HMAC—was not exercised because no controlled public receiver was configured. The Windows process-level graceful-shutdown result was inconclusive.
 - Browser authentication is in-memory and does not survive reloads.
 - Rate-limit state is in-process and is not coordinated across API replicas. Use a shared edge limiter when horizontally scaling.
 - Endpoint tests are stored separately from production events; there is not yet a dedicated test-history API.

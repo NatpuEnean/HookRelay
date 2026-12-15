@@ -465,7 +465,7 @@ describe('atomic event claiming and lease recovery', () => {
           errorMessage: 'Worker lease expired before the delivery outcome was recorded.'
         })
       }),
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     expect(eventUpdate.mock.calls[1]?.[1]).toMatchObject({
       $set: { status: 'retrying' },

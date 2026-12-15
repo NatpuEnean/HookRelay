@@ -174,7 +174,7 @@ export async function updateEndpoint(
   const endpoint = await EndpointModel.findOneAndUpdate(
     { _id: id, userId: new Types.ObjectId(userId), deletedAt: null },
     { $set: updateFields },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!endpoint) {
     throw new AppError(404, 'endpoint_not_found', 'The requested endpoint was not found.');
@@ -198,7 +198,7 @@ export async function setEndpointPaused(
   const endpoint = await EndpointModel.findOneAndUpdate(
     { _id: id, userId: ownerId, deletedAt: null, enabled: true },
     { $set: { paused } },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!endpoint) {
     const existing = await EndpointModel.findOne({ _id: id, userId: ownerId, deletedAt: null });
@@ -217,7 +217,7 @@ export async function deleteEndpoint(userId: string, id: string): Promise<void> 
   const endpoint = await EndpointModel.findOneAndUpdate(
     { _id: id, userId: new Types.ObjectId(userId), deletedAt: null },
     { $set: { enabled: false, paused: false, deletedAt: new Date() } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!endpoint) {
     throw new AppError(404, 'endpoint_not_found', 'The requested endpoint was not found.');

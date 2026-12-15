@@ -13,7 +13,10 @@ const environmentSchema = z.object({
   MONGODB_URI: z
     .string()
     .regex(/^mongodb(?:\+srv)?:\/\//, 'Must be a MongoDB connection string'),
-  JWT_SECRET: z.string().min(32, 'Must be at least 32 characters long'),
+  JWT_SECRET: z
+    .string()
+    .min(32, 'Must be at least 32 characters long')
+    .refine((value) => !value.startsWith('replace-with-'), 'Must not use an example placeholder.'),
   JWT_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(2147483647).default(1000),
   WORKER_LEASE_MS: z.coerce.number().int().min(1000).max(2147483647).default(60000),

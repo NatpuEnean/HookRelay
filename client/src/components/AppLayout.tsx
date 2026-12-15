@@ -45,7 +45,7 @@ export function AppLayout() {
         <div className="hidden border-t border-slate-800 p-4 md:mt-auto md:block">
           <p className="truncate text-sm font-medium">{user?.name}</p>
           <p className="truncate text-xs text-slate-400">{user?.email}</p>
-          <button onClick={signOut} className="mt-4 text-xs font-semibold text-slate-400 hover:text-white">
+          <button onClick={signOut} className="mt-3 inline-flex min-h-10 items-center rounded-md px-2 py-2 text-sm font-semibold text-slate-400 transition hover:bg-slate-900 hover:text-white">
             Sign out
           </button>
         </div>
@@ -53,7 +53,7 @@ export function AppLayout() {
       <div className="min-w-0 flex-1">
         <header className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 md:px-9">
           <p className="text-sm text-slate-500">Event delivery workspace</p>
-          <button onClick={signOut} className="text-sm font-medium text-slate-600 hover:text-slate-950 md:hidden">
+          <button onClick={signOut} className="inline-flex min-h-10 items-center rounded-md px-2 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-950 md:hidden">
             Sign out
           </button>
           <span className="hidden text-sm font-medium text-slate-600 md:block">{user?.name}</span>

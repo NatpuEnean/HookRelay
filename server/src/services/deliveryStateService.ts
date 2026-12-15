@@ -72,7 +72,7 @@ export async function transitionProcessingEvent(
       $set: setFields,
       $unset: unsetFields
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (update?.replayOf && (status === 'delivered' || status === 'failed')) {
     await EventModel.updateOne(
@@ -98,7 +98,7 @@ export async function beginDeliveryAttempt(
       attemptCount: event.attemptCount
     },
     { $inc: { attemptCount: 1 } },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!updated) return null;
@@ -151,7 +151,7 @@ export async function completeDeliveryAttempt(
           ...(outcome.responseBody === undefined ? {} : { responseBody: outcome.responseBody })
         }
       },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!savedAttempt) return;
     await transitionProcessingEvent(eventId, workerId, 'delivered', now);
@@ -180,7 +180,7 @@ export async function completeDeliveryAttempt(
       },
       ...(decision.retryAt ? {} : { $unset: { retryAt: 1 } })
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!savedAttempt) return;
 
@@ -214,7 +214,7 @@ export async function createRecoveredFailure(
         $set: failureFields,
         ...(decision.retryAt ? {} : { $unset: { retryAt: 1 } })
       },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
   const recoveredAttempt = await updateStartedAttempt();

@@ -273,7 +273,7 @@ describe('endpoint API', () => {
     expect(updateSpy).toHaveBeenCalledWith(
       { _id: endpointId.toString(), userId, deletedAt: null },
       { $set: { name: 'Updated orders', enabled: false, paused: false } },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     const massAssignment = await request(app)
@@ -453,6 +453,27 @@ describe('event API', () => {
     expect(details.status).toBe(200);
     expect(details.body.endpoint).toMatchObject({ id: endpointId.toString(), name: 'Orders' });
     expect(details.body.endpoint).not.toHaveProperty('secret');
+  });
+
+  it('reports an active replay so the details page can suppress a duplicate replay action', async () => {
+    const original = eventDocument(userId, 'delivered');
+    original.set('activeReplayId', new Types.ObjectId());
+    original.set('activeReplayLeaseUntil', new Date(Date.now() + 60_000));
+    const replayQuery = {
+      select: vi.fn().mockResolvedValue({ status: 'pending' })
+    };
+    vi.spyOn(EventModel, 'findOne')
+      .mockResolvedValueOnce(original as never)
+      .mockReturnValueOnce(replayQuery as never);
+    vi.spyOn(EndpointModel, 'findOne').mockResolvedValue(endpointDocument());
+
+    const response = await request(app)
+      .get(`/api/events/${eventId}`)
+      .set('authorization', authHeader());
+
+    expect(response.status).toBe(200);
+    expect(response.body.event.replayInProgress).toBe(true);
+    expect(replayQuery.select).toHaveBeenCalledWith('status');
   });
 
   it('creates a separate replay execution while preserving stable identity and attribution', async () => {

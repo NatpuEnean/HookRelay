@@ -35,7 +35,7 @@ function isMalformedJsonError(error: unknown): boolean {
   );
 }
 
-export const errorHandler: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
+export const errorHandler: ErrorRequestHandler = (error: unknown, request, response, _next) => {
   let apiError: AppError;
 
   if (error instanceof AppError) {
@@ -52,6 +52,13 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, _request, resp
     apiError = new AppError(400, 'invalid_json', 'Request body contains malformed JSON.');
   } else {
     apiError = new AppError(500, 'internal_error', 'An unexpected error occurred.');
+  }
+
+  if (apiError.statusCode >= 500) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    const route = request.route?.path;
+    const routeLabel = typeof route === 'string' ? `${request.baseUrl}${route}` : 'unmatched route';
+    console.error(`API request failed (${errorName}) for ${request.method} ${routeLabel}.`);
   }
 
   response.status(apiError.statusCode).json({

@@ -8,7 +8,7 @@ const jsonValueSchema: z.ZodType<unknown> = z.lazy(() =>
     z.boolean(),
     z.null(),
     z.array(jsonValueSchema),
-    z.record(jsonValueSchema)
+    z.record(z.string(), jsonValueSchema)
   ])
 );
 
@@ -21,7 +21,7 @@ export const createEventSchema = z
       .min(1)
       .max(200)
       .refine((value) => /^[\x20-\x7e]+$/.test(value), 'Event type must contain printable ASCII only.'),
-    payload: z.record(jsonValueSchema),
+    payload: z.record(z.string(), jsonValueSchema),
     idempotencyKey: z.string().trim().min(1).max(255).optional()
   })
   .strict();

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { api, type DashboardMetrics, type Endpoint, type EventStatus, type HookEvent } from '../lib/api';
@@ -20,6 +20,10 @@ function PageHeading({ title, description, action }: { title: string; descriptio
 function formatDate(value: string | null): string {
   if (!value) return 'Not scheduled';
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function DashboardPage() {
@@ -132,8 +136,11 @@ export function EndpointsPage() {
   const [notice, setNotice] = useState('');
   const [testResults, setTestResults] = useState<Record<string, string>>({});
   const [busyEndpoint, setBusyEndpoint] = useState('');
+  const [busyAction, setBusyAction] = useState<'test' | 'pause' | 'enabled' | 'deactivate' | null>(null);
 
   async function loadEndpoints(): Promise<void> {
+    setLoading(true);
+    setError('');
     try {
       const result = await api.endpoints();
       setEndpoints(result.endpoints);
@@ -147,7 +154,13 @@ export function EndpointsPage() {
   useEffect(() => { void loadEndpoints(); }, []);
 
   async function togglePause(endpoint: Endpoint): Promise<void> {
+    const confirmed = endpoint.paused
+      ? window.confirm(`Resume queued deliveries for ${endpoint.name}?`)
+      : window.confirm(`Pause deliveries for ${endpoint.name}? Queued events will wait until you resume it.`);
+    if (!confirmed) return;
+
     setBusyEndpoint(endpoint.id);
+    setBusyAction('pause');
     setError('');
     try {
       const result = endpoint.paused
@@ -158,11 +171,20 @@ export function EndpointsPage() {
       setError(reason instanceof Error ? reason.message : 'Unable to update endpoint.');
     } finally {
       setBusyEndpoint('');
+      setBusyAction(null);
     }
   }
 
   async function toggleEnabled(endpoint: Endpoint): Promise<void> {
+    if (
+      endpoint.enabled &&
+      !window.confirm(`Disable ${endpoint.name}? New events will be rejected and queued deliveries may fail.`)
+    ) {
+      return;
+    }
+
     setBusyEndpoint(endpoint.id);
+    setBusyAction('enabled');
     setError('');
     try {
       const result = await api.updateEndpoint(endpoint.id, { enabled: !endpoint.enabled });
@@ -171,11 +193,13 @@ export function EndpointsPage() {
       setError(reason instanceof Error ? reason.message : 'Unable to update endpoint.');
     } finally {
       setBusyEndpoint('');
+      setBusyAction(null);
     }
   }
 
   async function test(endpoint: Endpoint): Promise<void> {
     setBusyEndpoint(endpoint.id);
+    setBusyAction('test');
     setError('');
     try {
       const { result } = await api.testEndpoint(endpoint.id);
@@ -189,12 +213,14 @@ export function EndpointsPage() {
       setError(reason instanceof Error ? reason.message : 'Unable to test endpoint.');
     } finally {
       setBusyEndpoint('');
+      setBusyAction(null);
     }
   }
 
   async function remove(endpoint: Endpoint): Promise<void> {
     if (!window.confirm(`Deactivate ${endpoint.name}? Existing event history will be retained.`)) return;
     setBusyEndpoint(endpoint.id);
+    setBusyAction('deactivate');
     setError('');
     try {
       await api.deleteEndpoint(endpoint.id);
@@ -204,6 +230,7 @@ export function EndpointsPage() {
       setError(reason instanceof Error ? reason.message : 'Unable to deactivate endpoint.');
     } finally {
       setBusyEndpoint('');
+      setBusyAction(null);
     }
   }
 
@@ -212,17 +239,22 @@ export function EndpointsPage() {
       <PageHeading
         title="Endpoints"
         description="Manage the webhook destinations that receive your events."
-        action={<Link to="/endpoints/new" className="inline-flex items-center justify-center rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">Create endpoint</Link>}
+        action={<Link to="/endpoints/new" className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">Create endpoint</Link>}
       />
       {error && <Notice>{error}</Notice>}
       {notice && <div className="mb-4"><Notice success>{notice}</Notice></div>}
       <Panel>
-        {loading ? <Loading /> : endpoints.length === 0 ? (
+        {loading ? <Loading /> : error && endpoints.length === 0 ? (
+          <div className="space-y-4 py-8 text-center">
+            <p className="text-sm text-slate-600">The endpoint list could not be loaded.</p>
+            <Button type="button" variant="secondary" onClick={() => void loadEndpoints()}>Try again</Button>
+          </div>
+        ) : endpoints.length === 0 ? (
           <EmptyState>No endpoints have been created yet.</EmptyState>
         ) : (
           <div className="divide-y divide-slate-100">
             {endpoints.map((endpoint) => (
-              <div key={endpoint.id} className="flex flex-col gap-4 py-5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+              <div key={endpoint.id} className="flex flex-col gap-4 py-5 first:pt-0 last:pb-0 lg:flex-row lg:items-center lg:justify-between">
                 <div className="min-w-0">
                   <div className="flex items-center gap-3">
                     <h2 className="font-semibold">{endpoint.name}</h2>
@@ -231,21 +263,46 @@ export function EndpointsPage() {
                   <p className="mt-2 break-all text-sm text-slate-500">{endpoint.url}</p>
                   <p className="mt-1 text-xs text-slate-400">Created {formatDate(endpoint.createdAt)}</p>
                   <p className="mt-1 text-xs text-slate-500">Last success: {formatDate(endpoint.lastSuccessfulDeliveryAt)} · Most recent failure: {formatDate(endpoint.mostRecentFailureAt)}</p>
+                  {!endpoint.enabled && <p className="mt-2 text-xs text-slate-500">Enable this endpoint to test or resume deliveries.</p>}
                   {testResults[endpoint.id] && <p className="mt-2 text-sm text-slate-700" role="status">{testResults[endpoint.id]}</p>}
                 </div>
-                <div className="flex shrink-0 gap-2">
-                  <Link to={`/endpoints/${endpoint.id}/edit`} className="inline-flex items-center rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50">Edit</Link>
-                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id} onClick={() => void test(endpoint)}>
-                    Test
+                <div className="flex flex-wrap gap-2 lg:shrink-0">
+                  <Link to={`/endpoints/${endpoint.id}/edit`} className="inline-flex min-h-10 items-center justify-center rounded-lg bg-white px-3 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">Edit</Link>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busyEndpoint === endpoint.id || !endpoint.enabled}
+                    aria-busy={busyEndpoint === endpoint.id && busyAction === 'test'}
+                    onClick={() => void test(endpoint)}
+                  >
+                    {busyEndpoint === endpoint.id && busyAction === 'test' ? 'Testing…' : 'Test'}
                   </Button>
-                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id || !endpoint.enabled} onClick={() => void togglePause(endpoint)}>
-                    {endpoint.paused ? 'Resume' : 'Pause'}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busyEndpoint === endpoint.id || !endpoint.enabled}
+                    aria-busy={busyEndpoint === endpoint.id && busyAction === 'pause'}
+                    onClick={() => void togglePause(endpoint)}
+                  >
+                    {busyEndpoint === endpoint.id && busyAction === 'pause' ? 'Updating…' : endpoint.paused ? 'Resume' : 'Pause'}
                   </Button>
-                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={busyEndpoint === endpoint.id} onClick={() => void toggleEnabled(endpoint)}>
-                    {endpoint.enabled ? 'Disable' : 'Enable'}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busyEndpoint === endpoint.id}
+                    aria-busy={busyEndpoint === endpoint.id && busyAction === 'enabled'}
+                    onClick={() => void toggleEnabled(endpoint)}
+                  >
+                    {busyEndpoint === endpoint.id && busyAction === 'enabled' ? 'Updating…' : endpoint.enabled ? 'Disable' : 'Enable'}
                   </Button>
-                  <Button type="button" className="bg-white text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50" disabled={busyEndpoint === endpoint.id} onClick={() => void remove(endpoint)}>
-                    Deactivate
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={busyEndpoint === endpoint.id}
+                    aria-busy={busyEndpoint === endpoint.id && busyAction === 'deactivate'}
+                    onClick={() => void remove(endpoint)}
+                  >
+                    {busyEndpoint === endpoint.id && busyAction === 'deactivate' ? 'Deactivating…' : 'Deactivate'}
                   </Button>
                 </div>
               </div>
@@ -262,8 +319,21 @@ export function CreateEndpointPage() {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
+  const [copyError, setCopyError] = useState('');
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  async function copySecret(): Promise<void> {
+    setCopyError('');
+    setCopied(false);
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+    } catch {
+      setCopyError('Clipboard access failed. Select and copy the secret above.');
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -287,9 +357,11 @@ export function CreateEndpointPage() {
           <Notice success>Endpoint “{name}” is ready. Save this secret in your application configuration.</Notice>
           <div className="mt-5 break-all rounded-lg bg-slate-950 p-4 font-mono text-sm text-emerald-300">{secret}</div>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button type="button" onClick={() => void navigator.clipboard.writeText(secret)}>Copy secret</Button>
-            <Button type="button" className="bg-slate-100 text-slate-700 hover:bg-slate-200" onClick={() => navigate('/endpoints')}>Back to endpoints</Button>
+            <Button type="button" onClick={() => void copySecret()}>Copy secret</Button>
+            <Button type="button" variant="muted" onClick={() => navigate('/endpoints')}>Back to endpoints</Button>
           </div>
+          {copied && <p className="mt-3 text-sm text-emerald-800" role="status">Secret copied to clipboard.</p>}
+          {copyError && <p className="mt-3 text-sm text-rose-700" role="status">{copyError}</p>}
         </Panel>
       </>
     );
@@ -321,8 +393,12 @@ export function EditEndpointPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [retryLoad, setRetryLoad] = useState(0);
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError('');
     api.endpoint(id)
       .then(({ endpoint }) => {
         setName(endpoint.name);
@@ -330,9 +406,9 @@ export function EditEndpointPage() {
         setEnabled(endpoint.enabled);
         setPaused(endpoint.paused);
       })
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load endpoint.'))
+      .catch((reason: unknown) => setLoadError(reason instanceof Error ? reason.message : 'Unable to load endpoint.'))
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, retryLoad]);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -352,7 +428,12 @@ export function EditEndpointPage() {
     <>
       <PageHeading title="Edit endpoint" description="Update the destination and delivery state. The existing signing secret is unchanged." />
       {error && <div className="mb-4"><Notice>{error}</Notice></div>}
-      {loading ? <Loading label="Loading endpoint…" /> : (
+      {loading ? <Loading label="Loading endpoint…" /> : loadError ? (
+        <Panel className="max-w-2xl">
+          <Notice>{loadError}</Notice>
+          <Button type="button" variant="secondary" className="mt-4" onClick={() => setRetryLoad((value) => value + 1)}>Try again</Button>
+        </Panel>
+      ) : (
         <Panel className="max-w-2xl">
           <form className="space-y-5" onSubmit={submit}>
             <Field label="Endpoint name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} />
@@ -367,7 +448,7 @@ export function EditEndpointPage() {
             </label>
             <div className="flex gap-3">
               <Button type="submit" disabled={submitting}>{submitting ? 'Saving…' : 'Save changes'}</Button>
-              <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" onClick={() => navigate('/endpoints')}>Cancel</Button>
+              <Button type="button" variant="secondary" onClick={() => navigate('/endpoints')}>Cancel</Button>
             </div>
           </form>
         </Panel>
@@ -381,6 +462,8 @@ const statuses: EventStatus[] = ['pending', 'processing', 'retrying', 'paused', 
 export function EventsPage() {
   const [events, setEvents] = useState<HookEvent[]>([]);
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
+  const [endpointsLoading, setEndpointsLoading] = useState(true);
+  const [endpointsError, setEndpointsError] = useState('');
   const [status, setStatus] = useState('');
   const [eventType, setEventType] = useState('');
   const [search, setSearch] = useState('');
@@ -389,10 +472,79 @@ export function EventsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [selectedEndpointId, setSelectedEndpointId] = useState('');
+  const [newEventType, setNewEventType] = useState('order.created');
+  const [payloadText, setPayloadText] = useState(() => JSON.stringify({
+    orderId: 'ORD-1001',
+    amount: 1499,
+    currency: 'INR'
+  }, null, 2));
+  const [submitting, setSubmitting] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [createdEvent, setCreatedEvent] = useState<HookEvent | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const submittingRef = useRef(submitting);
 
   useEffect(() => {
-    api.endpoints().then((result) => setEndpoints(result.endpoints)).catch(() => setEndpoints([]));
-  }, []);
+    submittingRef.current = submitting;
+  }, [submitting]);
+
+  async function loadEndpoints(): Promise<void> {
+    setEndpointsLoading(true);
+    setEndpointsError('');
+    try {
+      const result = await api.endpoints();
+      setEndpoints(result.endpoints);
+    } catch (reason) {
+      setEndpointsError(reason instanceof Error ? reason.message : 'Unable to load endpoints.');
+    } finally {
+      setEndpointsLoading(false);
+    }
+  }
+
+  useEffect(() => { void loadEndpoints(); }, []);
+
+  useEffect(() => {
+    if (!createModalOpen) return;
+
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusableSelector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    const focusables = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? []);
+    focusables()[0]?.focus();
+
+    function handleDialogKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') {
+        if (!submittingRef.current) {
+          event.preventDefault();
+          setCreateModalOpen(false);
+        }
+        return;
+      }
+
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        dialogRef.current?.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener('keydown', handleDialogKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleDialogKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [createModalOpen]);
 
   useEffect(() => {
     const query = new URLSearchParams({ page: String(page), limit: '20', sort: 'desc' });
@@ -409,18 +561,78 @@ export function EventsPage() {
       })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Unable to load events.'))
       .finally(() => setLoading(false));
-  }, [page, status, eventType, endpointId, search]);
+  }, [page, status, eventType, endpointId, search, refreshKey]);
 
   function changeFilter(change: () => void): void {
     setPage(1);
     change();
   }
 
+  const enabledEndpoints = endpoints.filter((endpoint) => endpoint.enabled);
+
+  useEffect(() => {
+    if (createModalOpen && !enabledEndpoints.some((endpoint) => endpoint.id === selectedEndpointId)) {
+      setSelectedEndpointId(enabledEndpoints[0]?.id ?? '');
+    }
+  }, [createModalOpen, enabledEndpoints, selectedEndpointId]);
+
+  function openCreateModal(): void {
+    setCreateError('');
+    setCreatedEvent(null);
+    setSelectedEndpointId(enabledEndpoints[0]?.id ?? '');
+    setCreateModalOpen(true);
+  }
+
+  async function submitEvent(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setCreateError('');
+
+    let payload: unknown;
+    try {
+      payload = JSON.parse(payloadText);
+    } catch {
+      setCreateError('Payload must be valid JSON.');
+      return;
+    }
+    if (!isJsonObject(payload)) {
+      setCreateError('Payload must be a JSON object.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await api.createEvent({
+        endpointId: selectedEndpointId,
+        eventType: newEventType.trim(),
+        payload
+      });
+      setCreatedEvent(result.event);
+      setCreateModalOpen(false);
+      setRefreshKey((value) => value + 1);
+    } catch (reason) {
+      setCreateError(reason instanceof Error ? reason.message : 'Unable to create event.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const endpointNames = new Map(endpoints.map((endpoint) => [endpoint.id, endpoint.name]));
 
   return (
     <>
-      <PageHeading title="Events" description="Inspect persisted events and their current delivery state." />
+      <PageHeading
+        title="Events"
+        description="Inspect persisted events and their current delivery state."
+        action={<Button type="button" onClick={openCreateModal}>Send test event</Button>}
+      />
+      {createdEvent && (
+        <div className="mb-4">
+          <Notice success>
+            Event <Link className="font-semibold underline" to={`/events/${createdEvent.id}`}>{createdEvent.eventType}</Link> was created and queued
+            {' '}with status <span className="font-semibold">{createdEvent.status}</span>.
+          </Notice>
+        </div>
+      )}
       {error && <div className="mb-4"><Notice>{error}</Notice></div>}
       <Panel>
         <div className="mb-5 grid gap-3 md:grid-cols-4">
@@ -441,7 +653,12 @@ export function EventsPage() {
             </select>
           </label>
         </div>
-        {loading ? <Loading label="Loading events…" /> : events.length === 0 ? (
+        {loading ? <Loading label="Loading events…" /> : error ? (
+          <div className="space-y-4 py-8 text-center">
+            <p className="text-sm text-slate-600">Events could not be loaded.</p>
+            <Button type="button" variant="secondary" onClick={() => setRefreshKey((value) => value + 1)}>Try again</Button>
+          </div>
+        ) : events.length === 0 ? (
           <EmptyState>No events match these filters.</EmptyState>
         ) : (
           <>
@@ -466,13 +683,107 @@ export function EventsPage() {
             <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 text-sm">
               <span className="text-slate-500">Page {page} of {totalPages}</span>
               <div className="flex gap-2">
-                <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
+                <Button type="button" variant="secondary" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
                 <Button type="button" disabled={page >= totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
               </div>
             </div>
           </>
         )}
       </Panel>
+      {createModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4">
+          <section
+            ref={(element) => { dialogRef.current = element; }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-event-title"
+            className="my-auto w-full max-w-2xl rounded-xl bg-white p-6 shadow-xl"
+            tabIndex={-1}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="create-event-title" className="text-xl font-semibold">Send test event</h2>
+                <p className="mt-1 text-sm text-slate-500">Create an event through the normal ingestion flow.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close dialog"
+                title="Close dialog"
+                disabled={submitting}
+                onClick={() => setCreateModalOpen(false)}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-2xl leading-none text-slate-600 transition hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-slate-400"
+              >
+                ×
+              </button>
+            </div>
+            {endpointsLoading ? (
+              <Loading label="Loading enabled endpoints…" />
+            ) : enabledEndpoints.length === 0 ? (
+              <div className="mt-5 space-y-4">
+                {endpointsError ? (
+                  <>
+                    <Notice>{endpointsError}</Notice>
+                    <Button type="button" onClick={() => void loadEndpoints()}>Try again</Button>
+                  </>
+                ) : (
+                  <Notice>
+                    No enabled endpoints are available. <Link className="font-semibold underline" to="/endpoints/new">Create an endpoint</Link> to send an event.
+                  </Notice>
+                )}
+              </div>
+            ) : (
+              <form className="mt-5 space-y-5" onSubmit={(event) => void submitEvent(event)}>
+                {createError && <Notice>{createError}</Notice>}
+                <label className="block text-sm font-medium text-slate-700">
+                  Endpoint
+                  <select
+                    required
+                    value={selectedEndpointId}
+                    onChange={(event) => setSelectedEndpointId(event.target.value)}
+                    className="mt-2 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  >
+                    {enabledEndpoints.map((endpoint) => (
+                      <option key={endpoint.id} value={endpoint.id}>{endpoint.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <Field
+                  label="Event type"
+                  required
+                  maxLength={200}
+                  value={newEventType}
+                  onChange={(event) => setNewEventType(event.target.value)}
+                  placeholder="order.created"
+                />
+                <label className="block text-sm font-medium text-slate-700">
+                  JSON payload
+                  <textarea
+                    required
+                    rows={9}
+                    value={payloadText}
+                    onChange={(event) => setPayloadText(event.target.value)}
+                    spellCheck={false}
+                    className="mt-2 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  />
+                </label>
+                <div className="flex justify-end gap-3">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={submitting}
+                    onClick={() => setCreateModalOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={submitting || !selectedEndpointId}>
+                    {submitting ? 'Sending…' : 'Send event'}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
     </>
   );
 }
@@ -509,6 +820,7 @@ export function EventDetailsPage() {
     try {
       const result = await api.replayEvent(id);
       setReplayNotice('Replay queued as a new delivery execution with the original event identity.');
+      setReplaying(false);
       navigate(`/events/${result.event.id}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to replay event.');
@@ -527,7 +839,9 @@ export function EventDetailsPage() {
               <h2 className="text-lg font-semibold">{data.event.eventType}</h2>
               <div className="flex items-center gap-3">
                 <StatusBadge status={data.event.status} />
-                {['failed', 'delivered'].includes(data.event.status) && (
+                {data.event.replayInProgress ? (
+                  <span className="text-sm font-medium text-slate-500" role="status">Replay in progress</span>
+                ) : ['failed', 'delivered'].includes(data.event.status) && (
                   <Button type="button" disabled={replaying} onClick={() => void replay()}>{replaying ? 'Queueing…' : 'Replay event'}</Button>
                 )}
               </div>
@@ -577,7 +891,7 @@ export function EventDetailsPage() {
               <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 text-sm">
                 <span className="text-slate-500">Attempt page {attemptPage} of {attemptTotalPages}</span>
                 <div className="flex gap-2">
-                  <Button type="button" className="bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50" disabled={attemptPage <= 1} onClick={() => setAttemptPage((page) => page - 1)}>Previous</Button>
+                  <Button type="button" variant="secondary" disabled={attemptPage <= 1} onClick={() => setAttemptPage((page) => page - 1)}>Previous</Button>
                   <Button type="button" disabled={attemptPage >= attemptTotalPages} onClick={() => setAttemptPage((page) => page + 1)}>Next</Button>
                 </div>
               </div>

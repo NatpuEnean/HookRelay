@@ -38,6 +38,7 @@ export interface HookEvent {
   replayOf?: string;
   replayInitiatedBy?: string;
   replayInitiatedAt?: string;
+  replayInProgress?: boolean;
   lastError?: string;
 }
 
@@ -145,6 +146,8 @@ export const api = {
     request<void>(`/endpoints/${id}`, { method: 'DELETE' }),
   events: (query: URLSearchParams = new URLSearchParams()) =>
     request<EventList>(`/events${query.size ? `?${query.toString()}` : ''}`),
+  createEvent: (input: { endpointId: string; eventType: string; payload: Record<string, unknown> }) =>
+    request<{ event: HookEvent }>('/events', { method: 'POST', body: jsonBody(input) }),
   event: (id: string) =>
     request<{ event: HookEvent; endpoint: Pick<Endpoint, 'id' | 'name' | 'url' | 'enabled' | 'paused'> }>(
       `/events/${id}`
